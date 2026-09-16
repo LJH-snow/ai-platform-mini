@@ -16,3 +16,4 @@ demo/
 CLAUDE.md
 frontend/test-results/
 frontend/playwright-report/
+.dev-agent/
