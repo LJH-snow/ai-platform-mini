@@ -161,10 +161,12 @@ def mcp_health(
 @router.get(
     "/usage",
     summary="Usage statistics for the authenticated key",
-    description="Returns aggregated token usage for the authenticated API key only.",
+    description="Returns usage for the authenticated key in its active workspace.",
 )
 async def get_usage(
     api_key: Annotated[APIKey, Depends(require_api_key)],
     usage_service: Annotated[UsageService, Depends(provide_usage_service)],
 ) -> UsageSummary:
-    return await usage_service.get_summary(api_key.key)
+    return await usage_service.get_summary(
+        api_key.key, workspace_id=api_key.workspace_id
+    )

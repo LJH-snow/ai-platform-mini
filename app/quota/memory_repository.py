@@ -29,6 +29,68 @@ class InMemoryQuotaRepository:
         del lock_key
         self._purge_expired()
 
+        exceeded = await self._check_limits(
+            api_key_hash,
+            workspace_id,
+            usage_date,
+            reserved_tokens,
+            daily_limit,
+            monthly_limit,
+        )
+        if exceeded is not None:
+            return exceeded
+
+        now = datetime.now(UTC)
+        self._reservations[reservation_id] = {
+            "api_key_hash": api_key_hash,
+            "workspace_id": workspace_id,
+            "usage_date": usage_date,
+            "reserved_tokens": reserved_tokens,
+            "settled": False,
+            "expires_at": now + timedelta(seconds=reservation_ttl_seconds),
+        }
+        return ReservationResult.CREATED
+
+    async def settle_reservation(self, reservation_id: str) -> None:
+        self._reservations.pop(reservation_id, None)
+
+    async def extend_reservation(
+        self,
+        reservation_id: str,
+        additional_tokens: int,
+        daily_limit: int | None,
+        monthly_limit: int | None,
+        *,
+        workspace_id: str | None = None,
+    ) -> ReservationResult:
+        self._purge_expired()
+        entry = self._reservations.get(reservation_id)
+        if entry is None or entry["settled"]:
+            return ReservationResult.NOT_FOUND
+
+        exceeded = await self._check_limits(
+            entry["api_key_hash"],
+            entry["workspace_id"],
+            entry["usage_date"],
+            additional_tokens,
+            daily_limit,
+            monthly_limit,
+        )
+        if exceeded is not None:
+            return exceeded
+
+        entry["reserved_tokens"] += additional_tokens
+        return ReservationResult.CREATED
+
+    async def _check_limits(
+        self,
+        api_key_hash: str,
+        workspace_id: str | None,
+        usage_date: str,
+        reserved_tokens: int,
+        daily_limit: int | None,
+        monthly_limit: int | None,
+    ) -> ReservationResult | None:
         if daily_limit is not None:
             if workspace_id is not None:
                 daily_used = await self._usage_repo.get_total_tokens_for_workspace(
@@ -77,60 +139,7 @@ class InMemoryQuotaRepository:
             if monthly_used + monthly_reserved + reserved_tokens > monthly_limit:
                 return ReservationResult.MONTHLY_LIMIT
 
-        now = datetime.now(UTC)
-        self._reservations[reservation_id] = {
-            "api_key_hash": api_key_hash,
-            "workspace_id": workspace_id,
-            "usage_date": usage_date,
-            "reserved_tokens": reserved_tokens,
-            "settled": False,
-            "expires_at": now + timedelta(seconds=reservation_ttl_seconds),
-        }
-        return ReservationResult.CREATED
-
-    async def settle_reservation(self, reservation_id: str) -> None:
-        self._reservations.pop(reservation_id, None)
-
-    async def extend_reservation(
-        self,
-        reservation_id: str,
-        additional_tokens: int,
-        daily_limit: int | None,
-        monthly_limit: int | None,
-        *,
-        workspace_id: str | None = None,
-    ) -> ReservationResult:
-        self._purge_expired()
-        entry = self._reservations.get(reservation_id)
-        if entry is None or entry["settled"]:
-            return ReservationResult.NOT_FOUND
-
-        api_key_hash = entry["api_key_hash"]
-        usage_date = entry["usage_date"]
-        current_reserved = entry["reserved_tokens"]
-        if daily_limit is not None:
-            daily_used = await self._usage_repo.get_total_tokens_for_key(
-                api_key_hash, usage_date
-            )
-            daily_reserved = await self.get_reserved_tokens_for_key(
-                api_key_hash, usage_date
-            )
-            if daily_used + daily_reserved + additional_tokens > daily_limit:
-                return ReservationResult.DAILY_LIMIT
-
-        if monthly_limit is not None:
-            monthly_aggs = await self._usage_repo.get_monthly_usage(
-                api_key_hash, usage_date[:7]
-            )
-            monthly_used = sum(a.total_tokens for a in monthly_aggs)
-            monthly_reserved = await self.get_monthly_reserved_tokens_for_key(
-                api_key_hash, usage_date[:7]
-            )
-            if monthly_used + monthly_reserved + additional_tokens > monthly_limit:
-                return ReservationResult.MONTHLY_LIMIT
-
-        entry["reserved_tokens"] = current_reserved + additional_tokens
-        return ReservationResult.CREATED
+        return None
 
     async def release_reservation(self, reservation_id: str) -> None:
         self._reservations.pop(reservation_id, None)

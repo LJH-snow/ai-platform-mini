@@ -131,9 +131,14 @@ class InMemoryUsageRepository:
             ranking.name = ranking.name[:8]
         return rankings
 
-    async def get_summary_for_key(self, api_key_hash: str) -> UsageSummary:
+    async def get_summary_for_key(
+        self, api_key_hash: str, *, workspace_id: str | None = None
+    ) -> UsageSummary:
         return self._summarize(
-            record for record in self._records if record.api_key_hash == api_key_hash
+            record
+            for record in self._records
+            if record.api_key_hash == api_key_hash
+            and record.workspace_id == workspace_id
         )
 
     @staticmethod

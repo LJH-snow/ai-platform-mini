@@ -112,6 +112,7 @@ async def migrate_auth_schema(engine: AsyncEngine) -> None:
         # 1. Add new columns if they don't exist
         for col_name, col_def in [
             ("id", "UUID DEFAULT gen_random_uuid() NOT NULL"),
+            ("can_switch_workspace", "BOOLEAN NOT NULL DEFAULT FALSE"),
             (
                 "user_id",
                 "UUID REFERENCES users(id) ON DELETE SET NULL",
@@ -298,18 +299,38 @@ async def migrate_usage_schema(engine: AsyncEngine) -> None:
                 "AND table_schema = current_schema()"
             )
         )
-        if result.first() is not None:
-            return
-        await conn.execute(
-            text("ALTER TABLE daily_usage ADD COLUMN workspace_id VARCHAR(64)")
-        )
+        if result.first() is None:
+            await conn.execute(
+                text("ALTER TABLE daily_usage ADD COLUMN workspace_id VARCHAR(64)")
+            )
+            await conn.execute(
+                text(
+                    "CREATE INDEX IF NOT EXISTS ix_daily_usage_workspace_id "
+                    "ON daily_usage (workspace_id)"
+                )
+            )
+            logger.info("migrate_usage_schema: added workspace_id column")
+
+        # Install the replacement first so an upgrade never loses uniqueness.
         await conn.execute(
             text(
-                "CREATE INDEX IF NOT EXISTS ix_daily_usage_workspace_id "
-                "ON daily_usage (workspace_id)"
+                "CREATE UNIQUE INDEX IF NOT EXISTS uq_daily_usage_key_scope_date_model "
+                "ON daily_usage (api_key_hash, usage_date, model, "
+                "COALESCE(workspace_id, ''))"
             )
         )
-        logger.info("migrate_usage_schema: added workspace_id column")
+        if await conn.scalar(
+            text(
+                "SELECT 1 FROM pg_constraint WHERE conrelid='daily_usage'::regclass "
+                "AND conname='uq_daily_usage_key_date_model'"
+            )
+        ):
+            await conn.execute(
+                text(
+                    "ALTER TABLE daily_usage DROP CONSTRAINT IF EXISTS "
+                    "uq_daily_usage_key_date_model"
+                )
+            )
 
 
 async def migrate_run_records_schema(engine: AsyncEngine) -> None:

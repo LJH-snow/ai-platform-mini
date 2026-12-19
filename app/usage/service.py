@@ -33,8 +33,12 @@ class UsageService:
             usage.latency_ms,
         )
 
-    async def get_summary(self, api_key_hash: str) -> UsageSummary:
-        return await self._repository.get_summary_for_key(api_key_hash)
+    async def get_summary(
+        self, api_key_hash: str, *, workspace_id: str | None = None
+    ) -> UsageSummary:
+        return await self._repository.get_summary_for_key(
+            api_key_hash, workspace_id=workspace_id
+        )
 
     async def get_all_summary(self) -> UsageSummary:
         return await self._repository.get_all_summary()

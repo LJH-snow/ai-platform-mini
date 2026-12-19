@@ -7,11 +7,14 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     UniqueConstraint,
     Uuid,
+    false,
     func,
+    text,
 )
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
@@ -31,6 +34,9 @@ class APIKeyTable(Base):
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="active")
+    can_switch_workspace: Mapped[bool] = mapped_column(
+        nullable=False, server_default=false()
+    )
     user_id: Mapped[str | None] = mapped_column(
         Uuid(as_uuid=False),
         ForeignKey("users.id", ondelete="SET NULL"),
@@ -52,8 +58,14 @@ class APIKeyTable(Base):
 class DailyUsageTable(Base):
     __tablename__ = "daily_usage"
     __table_args__ = (
-        UniqueConstraint(
-            "api_key_hash", "usage_date", "model", name="uq_daily_usage_key_date_model"
+        # Legacy keys have no workspace. Keep a single bucket for their NULLs.
+        Index(
+            "uq_daily_usage_key_scope_date_model",
+            "api_key_hash",
+            "usage_date",
+            "model",
+            text("COALESCE(workspace_id, '')"),
+            unique=True,
         ),
     )
 

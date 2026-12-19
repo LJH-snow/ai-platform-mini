@@ -199,3 +199,103 @@ async def test_get_summary_for_key_is_isolated(
     assert summary.total_requests == 1
     assert summary.total_tokens == 30
     assert set(summary.by_model) == {"llama3"}
+
+
+async def test_same_key_and_model_in_two_workspaces(
+    usage_repo: PostgresUsageRepository,
+) -> None:
+    for workspace, tokens in (("a", 4), ("b", 20), ("a", 3), (None, 2), (None, 5)):
+        await usage_repo.record_usage(
+            UsageRecord(
+                request_id=f"r-{tokens}",
+                model="same",
+                total_tokens=tokens,
+                api_key_hash="session",
+                workspace_id=workspace,
+                usage_date="2026-09-09",
+            )
+        )
+    assert await usage_repo.get_total_tokens_for_workspace("a", "2026-09-09") == 7
+    assert await usage_repo.get_total_tokens_for_workspace("b", "2026-09-09") == 20
+    assert await usage_repo.get_total_tokens_for_key("session", "2026-09-09") == 34
+    daily = await usage_repo.get_daily_usage("session", "2026-09-09")
+    assert [(row.model, row.total_tokens) for row in daily] == [("same", 34)]
+    summary = await usage_repo.get_summary_for_key("session", workspace_id="b")
+    assert summary.total_tokens == 20
+    assert summary.total_requests == 1
+
+
+async def test_migrate_workspace_switching_preserves_legacy_rows(
+    usage_repo: PostgresUsageRepository,
+) -> None:
+    from sqlalchemy import text
+
+    from app.db.init import get_engine, migrate_auth_schema, migrate_usage_schema
+
+    engine = get_engine()
+    assert engine is not None
+    # Rebuild the previous constraints in this test's disposable container.
+    async with engine.begin() as conn:
+        await conn.execute(
+            text("ALTER TABLE api_keys DROP COLUMN IF EXISTS can_switch_workspace")
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO api_keys (id, key_hash, name, status) "
+                "VALUES (gen_random_uuid(), 'old-key', 'legacy', 'active')"
+            )
+        )
+        await conn.execute(
+            text("DROP INDEX IF EXISTS uq_daily_usage_key_scope_date_model")
+        )
+        await conn.execute(
+            text(
+                "ALTER TABLE daily_usage DROP CONSTRAINT IF EXISTS "
+                "uq_daily_usage_key_date_model"
+            )
+        )
+        await conn.execute(
+            text(
+                "ALTER TABLE daily_usage ADD CONSTRAINT uq_daily_usage_key_date_model "
+                "UNIQUE (api_key_hash, usage_date, model)"
+            )
+        )
+        await conn.execute(
+            text(
+                "INSERT INTO daily_usage (api_key_hash, usage_date, model, "
+                "request_count, prompt_tokens, completion_tokens, total_tokens) "
+                "VALUES ('old-key', '2026-09-09', 'same', 1, 2, 3, 5)"
+            )
+        )
+
+    for _ in range(2):
+        await migrate_auth_schema(engine)
+        await migrate_usage_schema(engine)
+
+    async with engine.begin() as conn:
+        assert (
+            await conn.scalar(
+                text(
+                    "SELECT can_switch_workspace FROM api_keys WHERE key_hash='old-key'"
+                )
+            )
+            is False
+        )
+
+    for workspace in (None, "a", "b"):
+        await usage_repo.record_usage(
+            UsageRecord(
+                request_id=f"r-{workspace}",
+                model="same",
+                total_tokens=2,
+                api_key_hash="old-key",
+                workspace_id=workspace,
+                usage_date="2026-09-09",
+            )
+        )
+
+    async with engine.begin() as conn:
+        rows = await conn.execute(
+            text("SELECT workspace_id, total_tokens FROM daily_usage")
+        )
+        assert dict(rows.tuples().all()) == {None: 7, "a": 2, "b": 2}

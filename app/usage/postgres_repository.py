@@ -35,7 +35,8 @@ class PostgresUsageRepository:
                     "total_tokens) "
                     "VALUES (:hash, :workspace_id, :date, :model, 1, "
                     ":prompt, :completion, :total) "
-                    "ON CONFLICT (api_key_hash, usage_date, model) DO UPDATE SET "
+                    "ON CONFLICT (api_key_hash, usage_date, model, "
+                    "(COALESCE(workspace_id, ''))) DO UPDATE SET "
                     "request_count = daily_usage.request_count + 1, "
                     "prompt_tokens = daily_usage.prompt_tokens + :prompt, "
                     "completion_tokens = daily_usage.completion_tokens + "
@@ -63,7 +64,7 @@ class PostgresUsageRepository:
                 DailyUsageTable.usage_date == date.fromisoformat(usage_date),
             )
             rows = await session.scalars(stmt)
-            return [_row_to_agg(row) for row in rows]
+            return _aggregate_by_model(rows)
 
     async def get_monthly_usage(
         self, api_key_hash: str, year_month: str
@@ -86,15 +87,7 @@ class PostgresUsageRepository:
                 .order_by(DailyUsageTable.usage_date)
             )
             rows = await session.scalars(stmt)
-
-            merged: dict[str, UsageAggregation] = {}
-            for row in rows:
-                agg = merged.setdefault(row.model, UsageAggregation(model=row.model))
-                agg.request_count += row.request_count
-                agg.prompt_tokens += row.prompt_tokens
-                agg.completion_tokens += row.completion_tokens
-                agg.total_tokens += row.total_tokens
-            return list(merged.values())
+            return _aggregate_by_model(rows)
 
     async def get_total_tokens_for_key(self, api_key_hash: str, usage_date: str) -> int:
         async with self._session_factory() as session:
@@ -235,10 +228,13 @@ class PostgresUsageRepository:
                     ranking.name = ranking.name[:8]
             return rankings
 
-    async def get_summary_for_key(self, api_key_hash: str) -> UsageSummary:
+    async def get_summary_for_key(
+        self, api_key_hash: str, *, workspace_id: str | None = None
+    ) -> UsageSummary:
         async with self._session_factory() as session:
             stmt = select(DailyUsageTable).where(
-                DailyUsageTable.api_key_hash == api_key_hash
+                DailyUsageTable.api_key_hash == api_key_hash,
+                DailyUsageTable.workspace_id == workspace_id,
             )
             rows = await session.scalars(stmt)
             return self._summarize(rows)
@@ -257,6 +253,18 @@ class PostgresUsageRepository:
             model_stats["requests"] += row.request_count
             model_stats["total_tokens"] += row.total_tokens
         return summary
+
+
+def _aggregate_by_model(rows: Iterable[DailyUsageTable]) -> list[UsageAggregation]:
+    """Key-level admin reports merge the workspace buckets for each model."""
+    merged: dict[str, UsageAggregation] = {}
+    for row in rows:
+        agg = merged.setdefault(row.model, UsageAggregation(model=row.model))
+        agg.request_count += row.request_count
+        agg.prompt_tokens += row.prompt_tokens
+        agg.completion_tokens += row.completion_tokens
+        agg.total_tokens += row.total_tokens
+    return list(merged.values())
 
 
 def _row_to_agg(row: DailyUsageTable) -> UsageAggregation:
