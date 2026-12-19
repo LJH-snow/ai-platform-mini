@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import ast
 import math
-import sys
 from collections.abc import Mapping
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeout
@@ -181,13 +180,21 @@ class CodeExecutorTool:
 
     def _execute_in_thread(self, code: str) -> str:
         """Execute code in a restricted environment (called in a thread)."""
-        old_stdout = sys.stdout
-        sys.stdout = StringIO()
+        # Capture only this invocation, not unrelated requests in the process.
+        buffer = StringIO()
+
+        def capture_print(
+            *values: object,
+            sep: str | None = " ",
+            end: str | None = "\n",
+            flush: bool = False,
+        ) -> None:
+            print(*values, sep=sep, end=end, flush=flush, file=buffer)
 
         # Use a single namespace for both globals and locals so that
         # loop variables and assignments are visible to later expressions.
         namespace: dict[str, object] = {
-            "__builtins__": _ALLOWED_BUILTINS,
+            "__builtins__": {**_ALLOWED_BUILTINS, "print": capture_print},
             "__name__": "__main__",
         }
 
@@ -219,7 +226,7 @@ class CodeExecutorTool:
                 exec(compiled, namespace)
 
             # Get print output
-            output = sys.stdout.getvalue()
+            output = buffer.getvalue()
 
             # Evaluate last expression if present
             result_str = ""
@@ -241,7 +248,7 @@ class CodeExecutorTool:
         except Exception as e:
             return f"Code executor error: {type(e).__name__}: {e}"
         finally:
-            sys.stdout = old_stdout
+            buffer.close()
 
 
 def _validate_ast(tree: ast.AST) -> None:

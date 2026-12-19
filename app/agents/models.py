@@ -14,8 +14,9 @@ type AgentMessageRole = Literal["user", "assistant", "tool"]
 
 
 class RunStatus(StrEnum):
-    """Terminal states produced by an agent run."""
+    """A finished run or a checkpoint waiting for a human decision."""
 
+    WAITING_APPROVAL = "waiting_approval"
     COMPLETED = "completed"
     STOPPED = "stopped"
     FAILED = "failed"
@@ -26,6 +27,10 @@ class RunStatus(StrEnum):
 class StopReason(StrEnum):
     """Machine-readable reasons explaining why an agent run ended."""
 
+    APPROVAL_REQUIRED = "approval_required"
+    APPROVAL_REJECTED = "approval_rejected"
+    APPROVAL_EXPIRED = "approval_expired"
+    APPROVAL_FAILED = "approval_failed"
     DIRECT_ANSWER = "direct_answer"
     MAX_STEPS = "max_steps"
     DEADLINE_EXCEEDED = "deadline_exceeded"

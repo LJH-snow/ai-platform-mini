@@ -68,6 +68,19 @@ class ToolExecutor:
         self._max_risk_level = max_risk_level
         self._granted_permissions = frozenset(granted_permissions)
 
+    def requires_approval(
+        self, call_name: str, arguments: Mapping[str, object]
+    ) -> bool:
+        """Only valid calls with all independent permissions may be approved."""
+        descriptor = self._registry.get_descriptor(call_name)
+        return (
+            descriptor is not None
+            and descriptor.risk_level is not RiskLevel.LOW
+            and self._granted_permissions.issuperset(descriptor.required_permissions)
+            and isinstance(arguments, Mapping)
+            and _validate_schema(arguments, descriptor.input_schema)
+        )
+
     async def execute(
         self,
         tool_name: str,
