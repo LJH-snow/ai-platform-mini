@@ -1,6 +1,12 @@
 import type { FormEvent, JSX } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
+import { ApprovalCenter } from './approvals/ApprovalCenter.tsx'
+import {
+  createApprovalClient,
+  type ApprovalDetail,
+  type ApprovalTarget,
+} from './approvals/client.ts'
 import {
   AgentBackendError,
   AgentNetworkError,
@@ -23,6 +29,7 @@ import {
   type AgentStreamState,
 } from './agent/reducer.ts'
 import { AgentStreamFormatError } from './agent/stream.ts'
+import { normalizeStopReason } from './agent/adapter.ts'
 import { compactAgentTraceEvents } from './agent/trace.ts'
 import { isKnownTool, localizeToolName } from './agent/tool-name.ts'
 import { AdminDashboard, USER_KEY_STORAGE } from './admin/AdminDashboard.tsx'
@@ -81,6 +88,7 @@ type AppPage =
   | 'admin'
   | 'members'
   | 'agents'
+  | 'approvals'
   | 'multi-agent'
   | 'canvas'
   | 'tools'
@@ -92,6 +100,7 @@ type RequestStatus =
   | 'idle'
   | 'sending'
   | 'agent_running'
+  | 'waiting_approval'
   | 'running'
   | 'completed'
   | 'stopped'
@@ -143,6 +152,7 @@ const statusLabels: Record<RequestStatus, string> = {
   running: 'Agent 执行中',
   completed: '已完成',
   stopped: '已停止',
+  waiting_approval: '等待审批',
   client_cancelled: '请求已取消',
   cancelled: '运行已取消',
   timed_out: '运行超时',
@@ -178,6 +188,7 @@ const runStatusLabels: Record<AgentRunStatus, string> = {
   running: '运行中',
   completed: '已完成',
   stopped: '已停止',
+  waiting_approval: '等待审批',
   failed: '运行失败',
   cancelled: '运行已取消',
   timed_out: '运行超时',
@@ -218,6 +229,7 @@ const eventLabels: Record<string, string> = {
 }
 
 const requestStatusForRun = (status: AgentRunStatus): RequestStatus => {
+  if (status === 'waiting_approval') return status
   if (status === 'completed') return 'completed'
   if (status === 'cancelled') return 'cancelled'
   if (status === 'timed_out') return 'timed_out'
@@ -226,6 +238,11 @@ const requestStatusForRun = (status: AgentRunStatus): RequestStatus => {
 }
 
 const fallbackAnswerForRun = (run: AgentRun): string => {
+  if (run.status === 'waiting_approval') return 'Agent 正在等待审批，本次工具调用尚未执行。'
+  if (run.stopReason === 'approval_rejected') return '工具调用已被拒绝，本次运行已停止。'
+  if (run.stopReason === 'approval_failed')
+    return '审批后恢复失败，请先核实工具执行状态，避免重复操作。'
+  if (run.stopReason === 'approval_expired') return '审批已过期，本次运行已停止。'
   if (run.answer) return run.answer
   if (run.status === 'completed') return 'Agent 已完成，但后端未返回文本回答。'
   if (run.status === 'cancelled') return 'Agent 运行已取消，未返回最终回答。'
@@ -717,6 +734,8 @@ function WorkspaceApp({
     }),
     [effectiveApiKey, runtimeConfig.apiBaseUrl, fetchImpl],
   )
+  const [focusedApproval, setFocusedApproval] = useState<ApprovalTarget | null>(null)
+  const approvalClient = useMemo(() => createApprovalClient(options), [options])
   const authClient = useMemo(() => createAuthClient(options), [options])
   const platformClient = useMemo(() => createPlatformClient(options), [options])
   const configClient = useMemo(() => createConfigClient(options), [options])
@@ -875,6 +894,8 @@ function WorkspaceApp({
   const activeConversation = conversations.find((item) => item.thread_id === threadId)
   const sessionLabel =
     activeConversation?.title ?? (sessionCount === 0 ? '未命名会话' : `本地会话 ${sessionCount}`)
+  const paused = agentRun?.status === 'waiting_approval'
+  const pendingApprovalId = paused ? agentRun.approvalId : null
   const isActive =
     agentSseActive ||
     requestStatus === 'sending' ||
@@ -1153,17 +1174,19 @@ function WorkspaceApp({
       replaceAssistantContent(assistantMessage.id, fallbackAnswerForRun(run))
       setRequestStatus(requestStatusForRun(run.status))
       const runAnnouncement =
-        run.status === 'completed'
-          ? 'Agent Run 已完成。'
-          : run.status === 'timed_out'
-            ? 'Agent Run 已超时，可重试。'
-            : run.status === 'cancelled'
-              ? 'Agent Run 已被后端取消。'
-              : run.status === 'stopped'
-                ? run.stopReason === 'token_budget_exceeded'
-                  ? 'Agent 达到 token 预算，已完成检索但未生成最终回答。'
-                  : 'Agent Run 已停止。'
-                : 'Agent Run 失败，可重试。'
+        run.status === 'waiting_approval'
+          ? 'Agent 暂停，等待人工审批。'
+          : run.status === 'completed'
+            ? 'Agent Run 已完成。'
+            : run.status === 'timed_out'
+              ? 'Agent Run 已超时，可重试。'
+              : run.status === 'cancelled'
+                ? 'Agent Run 已被后端取消。'
+                : run.status === 'stopped'
+                  ? run.stopReason === 'token_budget_exceeded'
+                    ? 'Agent 达到 token 预算，已完成检索但未生成最终回答。'
+                    : 'Agent Run 已停止。'
+                  : 'Agent Run 失败，可重试。'
       const ragAnnouncement = getRagAnnouncement(run)
       setAnnouncement(ragAnnouncement ? `${ragAnnouncement} ${runAnnouncement}` : runAnnouncement)
     } catch (error) {
@@ -1214,7 +1237,7 @@ function WorkspaceApp({
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     const content = draft.trim()
-    if (!content || isActive) return
+    if (!content || isActive || paused) return
     cancelHistoryRestore()
     if (sessionCount === 0) setSessionCount(1)
 
@@ -1396,6 +1419,48 @@ function WorkspaceApp({
     setPage('console')
   }
 
+  const onReviewed = (detail: ApprovalDetail): void => {
+    if (
+      !agentRun ||
+      !paused ||
+      detail.run_id !== agentRun.runId ||
+      detail.id !== agentRun.approvalId
+    )
+      return
+    const result = detail.result
+    if (!result && detail.status === 'approved') return
+    const status = result?.status ?? (detail.status === 'failed' ? 'failed' : 'stopped')
+    const updated: AgentRun = {
+      runId: detail.run_id,
+      threadId: agentRun.threadId,
+      status,
+      answer: result?.answer ?? null,
+      approvalId: result?.approval_id ?? null,
+      stopReason: normalizeStopReason(result?.stop_reason ?? `approval_${detail.status}`),
+      steps: [],
+      events: [],
+      summaryOnly: true,
+      usage: {
+        promptTokens: null,
+        completionTokens: null,
+        totalTokens: result?.total_tokens ?? null,
+        estimated: false,
+      },
+    }
+    setAgentRun(updated)
+    if (lastAgentAssistantMessageId)
+      replaceAssistantContent(lastAgentAssistantMessageId, fallbackAnswerForRun(updated))
+    setRequestStatus(requestStatusForRun(status))
+    setLastAgentInput(null)
+    setAnnouncement('审批状态已更新。')
+    if (status !== 'waiting_approval') refreshConversations()
+  }
+
+  const openApproval = (id: string, runId: string): void => {
+    setFocusedApproval({ id, run_id: runId })
+    setPage('approvals')
+  }
+
   const renderPlatformShell = (content: JSX.Element): JSX.Element => {
     const navigation: Array<{ id: AppPage; label: string; shortLabel: string }> = [
       { id: 'dashboard', label: '平台概览', shortLabel: '概览' },
@@ -1407,6 +1472,7 @@ function WorkspaceApp({
       { id: 'prompts', label: 'Prompt Studio', shortLabel: 'Prompt' },
       { id: 'members', label: '工作空间', shortLabel: '空间' },
       { id: 'agents', label: 'Agent Studio', shortLabel: 'Agent' },
+      { id: 'approvals', label: '审批中心', shortLabel: '审批' },
       { id: 'multi-agent', label: '多 Agent 编排', shortLabel: '多Agent' },
       { id: 'canvas', label: '编排画布', shortLabel: '画布' },
       { id: 'tools', label: 'Tool Center', shortLabel: '工具' },
@@ -1438,7 +1504,10 @@ function WorkspaceApp({
                 className={
                   page === item.id ? 'platformNavItem platformNavItemActive' : 'platformNavItem'
                 }
-                onClick={() => setPage(item.id)}
+                onClick={() => {
+                  if (item.id === 'approvals') setFocusedApproval(null)
+                  setPage(item.id)
+                }}
                 aria-current={page === item.id ? 'page' : undefined}
               >
                 <span className="navItemGlyph" aria-hidden="true">
@@ -1601,6 +1670,11 @@ function WorkspaceApp({
       <PromptStudio client={configClient} onUsePrompt={navigateToConsole} />,
     )
   }
+  if (page === 'approvals') {
+    return renderPlatformShell(
+      <ApprovalCenter client={approvalClient} initial={focusedApproval} onReviewed={onReviewed} />,
+    )
+  }
   if (page === 'agents') {
     return renderPlatformShell(<AgentStudio client={configClient} />)
   }
@@ -1644,7 +1718,12 @@ function WorkspaceApp({
   }
   if (page === 'run' && replayRunId !== null) {
     return renderPlatformShell(
-      <RunDetail client={configClient} runId={replayRunId} onBack={() => setPage('console')} />,
+      <RunDetail
+        client={configClient}
+        runId={replayRunId}
+        onOpenApproval={openApproval}
+        onBack={() => setPage('console')}
+      />,
     )
   }
   if (page === 'models') {
@@ -1817,6 +1896,19 @@ function WorkspaceApp({
               </div>
             ) : null}
 
+            {pendingApprovalId && (
+              <div className="apBanner">
+                <span>本会话已暂停。可查看审批进度，或新建会话继续提问。</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (agentRun?.runId) openApproval(pendingApprovalId, agentRun.runId)
+                  }}
+                >
+                  查看审批
+                </button>
+              </div>
+            )}
             <form className="composer" onSubmit={handleSubmit}>
               <label htmlFor="message-input">输入消息</label>
               <textarea
@@ -1829,7 +1921,7 @@ function WorkspaceApp({
                     : '例如：请使用 calculator 计算 (12 + 8) × 3'
                 }
                 rows={3}
-                disabled={isActive}
+                disabled={isActive || paused}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
                     event.preventDefault()
@@ -1850,7 +1942,7 @@ function WorkspaceApp({
                     停止请求
                   </button>
                 ) : (
-                  <button type="submit" disabled={!draft.trim()}>
+                  <button type="submit" disabled={!draft.trim() || paused}>
                     {mode === 'chat' ? '发送消息' : '运行 Agent'}
                   </button>
                 )}
@@ -1939,14 +2031,24 @@ function WorkspaceApp({
                       </span>
                     ) : null}
                   </span>
-                  <span>停止原因：{agentRun.stopReason ?? '后端未提供'}</span>
                   <span>
-                    工具调用：实际 {getToolCallMetrics(agentRun).actual} 次，复用{' '}
-                    {getToolCallMetrics(agentRun).cached} 次
+                    {paused
+                      ? '暂停原因：需要人工审批'
+                      : '停止原因：' + (agentRun.stopReason ?? '后端未提供')}
                   </span>
+                  {!agentRun.summaryOnly && (
+                    <span>
+                      工具调用：实际 {getToolCallMetrics(agentRun).actual} 次，复用{' '}
+                      {getToolCallMetrics(agentRun).cached} 次
+                    </span>
+                  )}
                   <span>总 Token：{formatMetric(agentRun.usage.totalTokens)}</span>
-                  <span>开始：{formatAgentTimestamp(agentRun.startedAt)}</span>
-                  <span>完成：{formatAgentTimestamp(agentRun.completedAt)}</span>
+                  {!agentRun.summaryOnly && (
+                    <span>开始：{formatAgentTimestamp(agentRun.startedAt)}</span>
+                  )}
+                  {!paused && !agentRun.summaryOnly && (
+                    <span>完成：{formatAgentTimestamp(agentRun.completedAt)}</span>
+                  )}
                   <span>
                     耗时：
                     {agentRun.durationMs === null || agentRun.durationMs === undefined
@@ -1954,7 +2056,9 @@ function WorkspaceApp({
                       : `${agentRun.durationMs} ms`}
                   </span>
                 </div>
-                {agentRun.steps.length === 0 ? (
+                {agentRun.summaryOnly ? (
+                  <p className="traceNotice">当前为审批后的运行摘要。完整步骤请查看 Run 回放。</p>
+                ) : agentRun.steps.length === 0 ? (
                   <div className="traceNotice compactNotice">
                     <h3>后端返回空 Trace</h3>
                     <p>本次 Agent Run 没有步骤事件；前端不会补造模型决策或工具调用。</p>

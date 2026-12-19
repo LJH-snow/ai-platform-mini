@@ -2,7 +2,11 @@ import type { AgentRag, AgentRun, AgentRunStatus, AgentToolCall, AgentTraceStep 
 import { localizeStepSummary } from './adapter.ts'
 import { isKnownTool } from './tool-name.ts'
 import type { AgentStreamEvent } from './stream.ts'
-import type { AgentRagApiSummary, AgentRagReferenceApiSummary } from './api-types.ts'
+import {
+  isAgentRunApiStatus,
+  type AgentRagApiSummary,
+  type AgentRagReferenceApiSummary,
+} from './api-types.ts'
 
 export type AgentStreamState = {
   run: AgentRun | null
@@ -27,15 +31,7 @@ const emptyUsage = {
   estimated: false,
 }
 const status = (value: string | null | undefined): AgentRunStatus =>
-  ['completed', 'stopped', 'failed', 'cancelled', 'timed_out'].includes(value ?? '')
-    ? value === 'completed' ||
-      value === 'stopped' ||
-      value === 'failed' ||
-      value === 'cancelled' ||
-      value === 'timed_out'
-      ? value
-      : 'unknown'
-    : 'unknown'
+  isAgentRunApiStatus(value) ? value : 'unknown'
 
 const ragStatus = (value: string): AgentRag['status'] => {
   switch (value) {
@@ -299,6 +295,17 @@ export function reduceAgentStream(
                   : 'stopped'),
       ),
       stopReason: event.stop_reason ?? null,
+    }
+    if (run.status === 'waiting_approval') {
+      const last = run.steps.at(-1)
+      if (last)
+        run = upsertStep(run, {
+          ...last,
+          status: 'waiting_approval',
+          completedAt: null,
+          durationMs: null,
+        })
+      run = { ...run, approvalId: event.approval_id, completedAt: null, durationMs: null }
     }
     if (
       event.event === 'run_completed' &&

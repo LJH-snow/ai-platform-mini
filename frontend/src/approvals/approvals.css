@@ -1,0 +1,241 @@
+.approvalCenter {
+  --ap-muted: #52627a;
+  --ap-line: #dce4f0;
+  min-width: 0;
+  color: #162340;
+  overflow-wrap: anywhere;
+  padding-block: 1.4rem;
+}
+
+.apHeader,
+.apLine,
+.apActions,
+.apBanner {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem;
+}
+
+.apHeader,
+.apLine,
+.apBanner {
+  justify-content: space-between;
+}
+
+.apHeader h2 {
+  margin: 0;
+  font-size: 1.9rem;
+  letter-spacing: -0.04em;
+}
+.apHeader p,
+.apList p,
+.apResult p,
+.apConfirm p,
+.apNotice,
+.apPreview p {
+  margin: 0;
+  color: var(--ap-muted);
+  line-height: 1.7;
+  font-size: 0.9rem;
+}
+
+.apHeader p {
+  margin-top: 0.35rem;
+}
+.apLayout {
+  margin-top: 1.35rem;
+  display: grid;
+  grid-template-columns: minmax(15rem, 0.72fr) minmax(0, 1.65fr);
+  gap: 1rem;
+  align-items: start;
+}
+.apList,
+.apDetail {
+  background: #fff;
+  border: 1px solid var(--ap-line);
+  border-radius: 1.15rem;
+  box-shadow: 0 8px 28px #1b274306;
+  display: grid;
+  min-width: 0;
+  padding: 1rem;
+  gap: 0.7rem;
+}
+.apTabs {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  background: #eef2fa;
+  padding: 0.2rem;
+  border-radius: 0.75rem;
+}
+.apTabs button {
+  font-size: 0.86rem;
+  padding: 0.55rem 0.35rem;
+  border-radius: 0.6rem;
+  background: transparent;
+  color: var(--ap-muted);
+}
+.apTabs button[aria-pressed='true'] {
+  color: #244abc;
+  background: white;
+  box-shadow: 0 1px 4px #1725541f;
+}
+.apList {
+  max-height: 73vh;
+  overflow-y: auto;
+}
+.apList p {
+  padding: 1rem 0.25rem;
+}
+.apList .apItem {
+  border-radius: 0.75rem;
+  padding: 0.85rem;
+  font-size: 0.8rem;
+  background: #fff;
+  border: 1px solid var(--ap-line);
+  text-align: left;
+  display: grid;
+  gap: 0.46rem;
+  min-width: 0;
+  font-weight: 500;
+  color: var(--ap-muted);
+}
+.apList .apItem strong {
+  font-size: 0.92rem;
+  color: #172654;
+}
+.apList .apItem[aria-current='true'] {
+  background: #f3f6ff;
+  border-color: #5678ea;
+}
+.apList .apItem:hover:not(:disabled) {
+  transform: none;
+  box-shadow: none;
+  border-color: #5678ea;
+}
+.apRisk {
+  font-weight: 650;
+  font-size: 0.74rem;
+  padding: 0.25rem 0.55rem;
+  border-radius: 1rem;
+  white-space: nowrap;
+  color: #894900;
+  background: #fff0cc;
+}
+.apRisk-high {
+  color: #a42519;
+  background: #fff0ee;
+}
+.apDetail {
+  padding: clamp(1rem, 2vw, 1.5rem);
+  gap: 1.15rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.apDetail :is(h3, h4, dl, dd) {
+  margin: 0;
+}
+.apDetail code {
+  font-size: 0.85rem;
+  color: var(--ap-muted);
+}
+.apDetail dl {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1rem;
+  border-block: 1px solid var(--ap-line);
+  padding-block: 1rem;
+}
+.apDetail dt {
+  font-size: 0.77rem;
+  color: var(--ap-muted);
+  margin-bottom: 0.25rem;
+}
+.apDetail dd {
+  font-size: 0.82rem;
+  line-height: 1.6;
+  font-variant-numeric: tabular-nums;
+}
+.apDetail h4,
+.apFeedback {
+  font-size: 0.92rem;
+  font-weight: 650;
+}
+.apPreview pre,
+.apPreview p,
+.apResult .apAnswer {
+  border-radius: 0.75rem;
+  padding: 1rem;
+  color: #172554;
+  border: 1px solid var(--ap-line);
+  background: #f5f8ff;
+  font-size: 0.9rem;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  word-break: break-word;
+  margin: 0.6rem 0 0;
+}
+.apFeedback textarea {
+  margin-top: 0.5rem;
+  padding: 0.8rem;
+  font: inherit;
+  font-weight: 400;
+  line-height: 1.5;
+  width: 100%;
+  min-height: 5.4rem;
+  border-radius: 0.7rem;
+  border: 1px solid #cdd8e8;
+  resize: vertical;
+}
+.apActions {
+  justify-content: flex-end;
+}
+.apActions .apReject {
+  background: #fff3f2;
+  color: #a42519;
+  border: 1px solid #f6c2bc;
+}
+.apConfirm,
+.apNotice,
+.apBanner {
+  padding: 1rem;
+  border-radius: 0.75rem;
+  background: #fff7e6;
+  border: 1px solid #edcf97;
+  color: #744000;
+  font-size: 0.9rem;
+  line-height: 1.55;
+}
+.apConfirm p {
+  margin: 0.4rem 0 0.9rem;
+}
+.apBanner {
+  margin-inline: 1rem;
+}
+.apResult h3 {
+  margin-bottom: 0.45rem;
+}
+.apResult button {
+  margin-top: 0.9rem;
+}
+@media (max-width: 1100px) {
+  .apLayout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .apList {
+    max-height: 19rem;
+  }
+}
+@media (max-width: 560px) {
+  .apDetail dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .apHeader h2 {
+    font-size: 1.6rem;
+  }
+  .apBanner {
+    margin-inline: 0.3rem;
+  }
+}

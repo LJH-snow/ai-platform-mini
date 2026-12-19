@@ -15,6 +15,7 @@ const statusLabel = (status: string): string => {
     cancelled: '已取消',
     stopped: '已停止',
     running: '运行中',
+    waiting_approval: '等待审批',
   }
   return labels[status] ?? status
 }

@@ -1,7 +1,8 @@
-const KNOWN_TOOLS = new Set(['calculator', 'knowledge_search'])
+const KNOWN_TOOLS = new Set(['calculator', 'knowledge_search', 'code_executor'])
 
 const BUILT_IN_TOOL_NAMES: Record<string, string> = {
   calculator: '计算器',
+  code_executor: '代码执行器',
   knowledge_search: '知识搜索',
 }
 

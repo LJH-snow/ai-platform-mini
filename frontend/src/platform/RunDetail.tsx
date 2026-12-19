@@ -1,11 +1,13 @@
 import { useEffect, useState, type JSX } from 'react'
 
+import { isApprovalId } from '../agent/api-types.ts'
 import { ConfigApiError, type ConfigClient, type RunRecordDetail } from './config-client.ts'
 
 type RunDetailProps = {
   client: ConfigClient
   runId: string
   onBack: () => void
+  onOpenApproval?: (id: string, runId: string) => void
 }
 
 type StepTool = {
@@ -89,11 +91,12 @@ const statusLabel = (status: string): string => {
     cancelled: '已取消',
     stopped: '已停止',
     running: '运行中',
+    waiting_approval: '等待审批',
   }
   return labels[status] ?? status
 }
 
-export function RunDetail({ client, runId, onBack }: RunDetailProps): JSX.Element {
+export function RunDetail({ client, runId, onBack, onOpenApproval }: RunDetailProps): JSX.Element {
   const [run, setRun] = useState<RunRecordDetail | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -120,6 +123,7 @@ export function RunDetail({ client, runId, onBack }: RunDetailProps): JSX.Elemen
     }
   }, [client, runId])
 
+  const approvalId = run?.status === 'waiting_approval' ? run.response.approval_id : null
   const steps = run === null ? [] : asStepList(run.response.steps)
   const answer =
     run !== null && typeof run.response.answer === 'string' ? (run.response.answer as string) : null
@@ -165,6 +169,11 @@ export function RunDetail({ client, runId, onBack }: RunDetailProps): JSX.Elemen
             </div>
           </dl>
 
+          {onOpenApproval && isApprovalId(approvalId) && (
+            <button type="button" onClick={() => onOpenApproval(approvalId, runId)}>
+              查看审批
+            </button>
+          )}
           <h3>步骤时间线</h3>
           {steps.length === 0 && <p>该 Run 没有可展示的步骤。</p>}
           <ol className="runTimeline">

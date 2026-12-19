@@ -1,3 +1,4 @@
+import { isAgentRunApiStatus, isApprovalId } from './api-types.ts'
 import { adaptAgentRunResponse } from './adapter.ts'
 import { AgentStreamFormatError, readAgentSse, type AgentStreamEvent } from './stream.ts'
 import type {
@@ -164,9 +165,6 @@ const isNullableNumber = (value: unknown): value is number | null =>
 const isOptionalNullableNumber = (value: unknown): value is number | null | undefined =>
   value === undefined || isNullableNumber(value)
 
-const isApiStatus = (value: unknown): boolean =>
-  ['completed', 'stopped', 'failed', 'cancelled', 'timed_out'].includes(String(value))
-
 const ragStatuses = new Set<AgentRagApiStatus>([
   'loading',
   'success_with_sources',
@@ -285,7 +283,7 @@ const isApiEvent = (value: unknown): boolean => {
     typeof event.kind === 'string' &&
     (stepIndex === null ||
       (typeof stepIndex === 'number' && Number.isInteger(stepIndex) && stepIndex >= 1)) &&
-    (event.status === null || isApiStatus(event.status)) &&
+    (event.status === null || isAgentRunApiStatus(event.status)) &&
     isNullableString(event.stop_reason)
   )
 }
@@ -303,7 +301,9 @@ const isApiResponse = (value: unknown): value is AgentRunApiResponse => {
   return (
     typeof response.run_id === 'string' &&
     isOptionalNullableString(response.thread_id) &&
-    isApiStatus(response.status) &&
+    isAgentRunApiStatus(response.status) &&
+    (response.status !== 'waiting_approval' ||
+      (isApprovalId(response.approval_id) && response.stop_reason === 'approval_required')) &&
     isNullableString(response.answer) &&
     typeof response.stop_reason === 'string' &&
     Array.isArray(response.steps) &&

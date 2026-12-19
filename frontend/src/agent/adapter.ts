@@ -33,6 +33,10 @@ const SAFE_STOP_REASONS = new Set([
   'invalid_decision',
   'token_budget_exceeded',
   'quota_exceeded',
+  'approval_required',
+  'approval_rejected',
+  'approval_expired',
+  'approval_failed',
 ])
 const RAG_STATUSES = new Set<AgentRagApiStatus>([
   'loading',
@@ -197,7 +201,8 @@ const mapRunStatus = (status: AgentRunApiStatus | null): AgentRunStatus | null =
 const getStepStatus = (step: AgentStepApiSummary, runStatus: AgentRunStatus): AgentRunStatus => {
   if (step.decision_kind === 'invalid' || step.tool_succeeded === false) return 'failed'
   if (step.tool_succeeded === true || step.decision_kind === 'final_answer') return 'completed'
-  if (['failed', 'cancelled', 'timed_out', 'stopped'].includes(runStatus)) return runStatus
+  if (['failed', 'cancelled', 'timed_out', 'stopped', 'waiting_approval'].includes(runStatus))
+    return runStatus
   return 'unknown'
 }
 
@@ -356,14 +361,22 @@ const adaptStep = (
   events: AgentTraceEvent[],
 ): AgentTraceStep => {
   const hasRealToolCalls = Array.isArray(step.tool_calls) && step.tool_calls.length > 0
-  const toolCalls = hasRealToolCalls
-    ? step.tool_calls!.map((call, toolIndex) =>
-        adaptToolCall(call, step.index, toolIndex, runStatus),
-      )
-    : step.tool_names.map((name, toolIndex) =>
-        adaptLegacyToolCall(name, step.index, toolIndex, runStatus, step.tool_succeeded),
-      )
-  const safeToolNames = toolCalls.map((tool) => tool.name)
+  const paused =
+    runStatus === 'waiting_approval' &&
+    step.tool_succeeded === null &&
+    step.decision_kind === 'tool_call'
+  const toolCalls = paused
+    ? []
+    : hasRealToolCalls
+      ? step.tool_calls!.map((call, toolIndex) =>
+          adaptToolCall(call, step.index, toolIndex, runStatus),
+        )
+      : step.tool_names.map((name, toolIndex) =>
+          adaptLegacyToolCall(name, step.index, toolIndex, runStatus, step.tool_succeeded),
+        )
+  const safeToolNames = paused
+    ? step.tool_names.map((name) => sanitizeSummary(name, 80))
+    : toolCalls.map((tool) => tool.name)
   return {
     id: `step-${step.index}-${step.decision_kind}`,
     index: step.index,
@@ -399,6 +412,7 @@ export function adaptAgentRunResponse(response: AgentRunApiResponse): AgentRun {
 
   return {
     runId: response.run_id || null,
+    ...(response.status === 'waiting_approval' ? { approvalId: response.approval_id } : {}),
     threadId: response.thread_id ?? null,
     status,
     answer: response.answer,

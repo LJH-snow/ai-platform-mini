@@ -1,6 +1,18 @@
 import type { ChatApiMessage } from '../chat/types.ts'
 
-export type AgentRunApiStatus = 'completed' | 'stopped' | 'failed' | 'cancelled' | 'timed_out'
+const apiStatuses = [
+  'completed',
+  'stopped',
+  'failed',
+  'cancelled',
+  'timed_out',
+  'waiting_approval',
+] as const
+export type AgentRunApiStatus = (typeof apiStatuses)[number]
+export const isAgentRunApiStatus = (value: unknown): value is AgentRunApiStatus =>
+  apiStatuses.some((status) => status === value)
+export const isApprovalId = (value: unknown): value is string =>
+  typeof value === 'string' && /^[0-9a-f]{32}$/.test(value)
 
 export type AgentRunApiRequest = {
   message: string
@@ -106,6 +118,7 @@ export type AgentUsageApiSummary = {
 }
 
 export type AgentRunApiResponse = {
+  approval_id?: string | null
   run_id: string
   thread_id?: string | null
   status: AgentRunApiStatus

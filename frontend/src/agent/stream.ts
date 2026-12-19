@@ -1,4 +1,4 @@
-import type { AgentRagApiSummary } from './api-types.ts'
+import { isApprovalId, type AgentRagApiSummary } from './api-types.ts'
 
 export const AGENT_STREAM_EVENTS = [
   'run_started',
@@ -28,6 +28,7 @@ const isAgentStreamEventName = (value: string): value is AgentStreamEventName =>
 
 export type AgentStreamEvent = {
   event: AgentStreamEventName
+  approval_id?: string | null
   run_id: string
   thread_id?: string | null
   request_id?: string | null
@@ -145,6 +146,12 @@ export function parseAgentStreamEvent(eventName: string, data: string): AgentStr
         : {}),
     }
   }
+  if (
+    eventName === 'run_stopped' &&
+    record.status === 'waiting_approval' &&
+    (!isApprovalId(record.approval_id) || record.stop_reason !== 'approval_required')
+  )
+    throw new AgentStreamFormatError()
   if (typeof record.run_id !== 'string' || !record.run_id) {
     throw new AgentStreamFormatError()
   }
@@ -195,6 +202,7 @@ export function parseAgentStreamEvent(eventName: string, data: string): AgentStr
   }
   return {
     event: eventName,
+    ...(isApprovalId(record.approval_id) ? { approval_id: record.approval_id } : {}),
     run_id: record.run_id,
     sequence: record.sequence,
     ...(typeof record.thread_id === 'string' || record.thread_id === null

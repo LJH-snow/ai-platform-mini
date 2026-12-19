@@ -12,6 +12,7 @@ export type AgentRunStatus =
   | 'running'
   | 'completed'
   | 'stopped'
+  | 'waiting_approval'
   | 'failed'
   | 'cancelled'
   | 'timed_out'
@@ -142,6 +143,8 @@ export type AgentUsage = {
 }
 
 export type AgentRun = {
+  approvalId?: string | null
+  summaryOnly?: boolean
   runId: string | null
   threadId?: string | null
   status: AgentRunStatus
