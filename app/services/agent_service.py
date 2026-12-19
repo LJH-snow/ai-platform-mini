@@ -5,7 +5,7 @@ import json
 import logging
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Protocol, cast
 
 from opentelemetry import trace
@@ -52,10 +52,17 @@ from app.quota.lifecycle import ReservationLifecycle
 from app.quota.service import QuotaService
 from app.quota.token_estimator import estimate_prompt_tokens
 from app.runs.protocols import AgentEventObserver, RunTraceRecorderFactory
-from app.schemas.agent import AgentRunRequest
+from app.schemas.agent import MAX_AGENT_MAX_STEPS, AgentRunRequest
 from app.schemas.chat import ChatMessage, ChatRequest, ChatResponse
 from app.services.chat_service import ChatService
-from app.tools import CalculatorTool, ToolExecutor, ToolRegistry
+from app.tools import (
+    CalculatorTool,
+    RiskLevel,
+    ToolContext,
+    ToolExecutionResult,
+    ToolExecutor,
+    ToolRegistry,
+)
 from app.usage.collector import UsageCollector
 
 logger = logging.getLogger(__name__)
@@ -78,6 +85,46 @@ class AgentRunOutcome:
     prompt_tokens: int | None
     completion_tokens: int | None
     estimated_usage: bool
+
+
+@dataclass(frozen=True)
+class PromptEvaluationConfig:
+    """A request-local snapshot. Never persist the system protocol."""
+
+    agent_id: str
+    workspace_id: str
+    agent_name: str
+    model: str
+    temperature: float
+    max_steps: int
+    tool_names: tuple[str, ...]
+    _protocol: str = field(default=BUILTIN_AGENT_PROTOCOL_PROMPT, repr=False)
+
+
+class _EvaluationToolExecutor(ToolExecutor):
+    """Check for revocations while an in-flight model was deciding."""
+
+    def __init__(
+        self,
+        registry: ToolRegistry,
+        permissions: frozenset[str],
+        check_access: Callable[[], Awaitable[None]],
+    ) -> None:
+        super().__init__(registry, granted_permissions=permissions)
+        self._check_access = check_access
+
+    async def execute(
+        self,
+        tool_name: str,
+        arguments: object,
+        context: ToolContext,
+        *,
+        timeout_seconds: float | None = None,
+    ) -> ToolExecutionResult:
+        await self._check_access()
+        return await super().execute(
+            tool_name, arguments, context, timeout_seconds=timeout_seconds
+        )
 
 
 class AgentRuntimeFactory(Protocol):
@@ -117,6 +164,7 @@ class _ChatServiceAgentModel:
         tool_schemas: Sequence[Mapping[str, object]] = (),
         base_prompt: str | None = None,
         memory_items: Sequence[MemoryItem] = (),
+        evaluation: PromptEvaluationConfig | None = None,
     ) -> None:
         self._chat_service = chat_service
         self._request = request
@@ -124,6 +172,8 @@ class _ChatServiceAgentModel:
         self._require_knowledge_search = request.preset == "rag"
         self._base_prompt = base_prompt or self._default_base_prompt()
         self._memory_items = tuple(memory_items)
+        self._evaluation = evaluation
+        self.has_unanswered_decision = False
         self.prompt_tokens: int | None = 0
         self.completion_tokens: int | None = 0
         self.actual_model = request.model or chat_service.default_model
@@ -159,11 +209,16 @@ class _ChatServiceAgentModel:
         chat_request = ChatRequest(
             message=transcript,
             model=self._request.model,
+            temperature=self._evaluation.temperature if self._evaluation else None,
             system_prompt=system_prompt,
             history=[],
             max_tokens=self._remaining_max_tokens(),
         )
+        # Keep partial billed usage, but never report it as a full evaluation.
+        # A returned response counts even when its decision JSON is invalid.
+        self.has_unanswered_decision = self._evaluation is not None
         response = await self._chat_service.chat(chat_request)
+        self.has_unanswered_decision = False
         self._model_call_count += 1
         self.actual_model = response.model
         self._usage_complete = self._usage_complete and (
@@ -184,7 +239,16 @@ class _ChatServiceAgentModel:
             and response.completion_tokens is not None
         ):
             token_usage = response.prompt_tokens + response.completion_tokens
-        decision = self._parse_decision(response.message.content)
+        try:
+            decision = self._parse_decision(response.message.content)
+        except ValueError:
+            if self._evaluation is None:
+                raise
+            # A response with neither a valid answer nor a valid call is an
+            # invalid decision, not a provider outage. Preserve reported usage.
+            return AgentDecision(
+                token_usage=token_usage, usage_complete=self._usage_complete
+            )
         if (
             self._require_knowledge_search
             and not self._has_executed_knowledge_search(state)
@@ -269,6 +333,7 @@ class _ChatServiceAgentModel:
                 "do not return JSON or discuss this instruction."
             ),
             model=self._request.model,
+            temperature=self._evaluation.temperature if self._evaluation else None,
             system_prompt=system_prompt,
             history=[],
             max_tokens=self._remaining_max_tokens(),
@@ -437,6 +502,85 @@ class AgentService:
         self._agent_definition_service = agent_definition_service
         self._memory_service = memory_service
 
+    async def _evaluation_access(
+        self, agent_id: str, workspace_id: str
+    ) -> tuple[AgentRecord, tuple[str, ...]]:
+        definitions = self._agent_definition_service
+        if not workspace_id or definitions is None:
+            raise LookupError("Agent not found or not accessible.")
+        agent = await definitions.get_agent(agent_id, workspace_id=workspace_id)
+        if agent is None:
+            raise LookupError("Agent not found or not accessible.")
+        if not agent.enabled:
+            raise ValidationError("Agent is disabled.")
+        bound = await definitions.get_agent_tools(agent_id)
+        disabled = await definitions.disabled_tool_names(workspace_id)
+        # Match ToolExecutor's default low-risk ceiling and explicit grants.
+        tools = tuple(
+            tool.name
+            for tool in self._tool_registry.list_descriptors()
+            if tool.name not in disabled
+            and (not bound or tool.name in bound)
+            and tool.risk_level == RiskLevel.LOW
+            and self._granted_permissions.issuperset(tool.required_permissions)
+        )
+        return agent, tools
+
+    async def prepare_prompt_evaluation(
+        self, agent_id: str, *, workspace_id: str
+    ) -> PromptEvaluationConfig:
+        """Freeze all non-prompt inputs once for both variants."""
+        agent, tools = await self._evaluation_access(agent_id, workspace_id)
+        if not agent.model.strip() or not 0 <= agent.temperature <= 2:
+            raise ValidationError("Agent model or temperature is invalid.")
+        if not 1 <= agent.max_steps <= MAX_AGENT_MAX_STEPS:
+            raise ValidationError(
+                f"Agent max_steps must be between 1 and {MAX_AGENT_MAX_STEPS}."
+            )
+        return PromptEvaluationConfig(
+            agent_id=agent.id,
+            workspace_id=workspace_id,
+            agent_name=agent.name,
+            model=agent.model,
+            temperature=agent.temperature,
+            max_steps=agent.max_steps,
+            tool_names=tools,
+            _protocol=await self._protocol_prompt(workspace_id),
+        )
+
+    async def run_prompt_evaluation(
+        self,
+        config: PromptEvaluationConfig,
+        *,
+        prompt_name: str,
+        prompt_content: str,
+        message: str,
+        context: RequestContext,
+        api_key: APIKey,
+    ) -> AgentRunOutcome:
+        """Substitute one pinned prompt layer without modifying live settings."""
+        if (
+            context.identity is None
+            or context.identity.workspace_id != config.workspace_id
+            or api_key.workspace_id not in (None, config.workspace_id)
+        ):
+            raise LookupError("Agent not found or not accessible.")
+        if not prompt_content.strip():
+            raise ValidationError("Prompt content cannot be empty.")
+        protocol_only = prompt_name == "agent_protocol"
+        request = AgentRunRequest(
+            message=message,
+            agent_id=config.agent_id,
+            model=config.model,
+            max_steps=config.max_steps,
+            system_prompt=None if protocol_only else prompt_content,
+        )
+        if protocol_only:
+            config = replace(config, _protocol=prompt_content)
+        return await self._run_traced(
+            request, context=context, api_key=api_key, evaluation=config
+        )
+
     async def run(
         self,
         request: AgentRunRequest,
@@ -447,7 +591,28 @@ class AgentService:
         cancel_event: asyncio.Event | None = None,
         streaming: bool = False,
     ) -> AgentRunOutcome:
-        """Run one Agent request inside an OpenTelemetry span."""
+        """Run a standard Agent request with its live settings and memory."""
+        return await self._run_traced(
+            request,
+            context=context,
+            api_key=api_key,
+            observer=observer,
+            cancel_event=cancel_event,
+            streaming=streaming,
+        )
+
+    async def _run_traced(
+        self,
+        request: AgentRunRequest,
+        *,
+        context: RequestContext,
+        api_key: APIKey,
+        observer: AgentEventObserver | None = None,
+        cancel_event: asyncio.Event | None = None,
+        streaming: bool = False,
+        evaluation: PromptEvaluationConfig | None = None,
+    ) -> AgentRunOutcome:
+        """Run an interactive request or evaluation in an OpenTelemetry span."""
 
         tracer = get_tracer()
         start = time.monotonic()
@@ -466,6 +631,7 @@ class AgentService:
                     observer=observer,
                     cancel_event=cancel_event,
                     streaming=streaming,
+                    evaluation=evaluation,
                 )
         except asyncio.CancelledError:
             span.set_attribute("agent.cancelled", True)
@@ -498,6 +664,7 @@ class AgentService:
         observer: AgentEventObserver | None = None,
         cancel_event: asyncio.Event | None = None,
         streaming: bool = False,
+        evaluation: PromptEvaluationConfig | None = None,
     ) -> AgentRunOutcome:
         """Run an Agent request and settle platform quota and usage boundaries."""
         # ── Resolve agent definition (model / prompt / max_steps / tools) ──
@@ -510,7 +677,26 @@ class AgentService:
         identity = context.identity
         workspace_id = identity.workspace_id if identity else None
         bound_tools: list[str] = []
-        if request.agent_id and self._agent_definition_service:
+        if evaluation is not None:
+
+            async def check_access() -> None:
+                _, allowed = await self._evaluation_access(
+                    evaluation.agent_id, evaluation.workspace_id
+                )
+                if not set(evaluation.tool_names).issubset(allowed):
+                    raise ValidationError(
+                        "Agent tool access changed during evaluation."
+                    )
+
+            await check_access()
+            base_prompt = evaluation._protocol
+            run_registry = ToolRegistry(
+                self._tool_registry.resolve(name) for name in evaluation.tool_names
+            )
+            run_executor = _EvaluationToolExecutor(
+                run_registry, self._granted_permissions, check_access
+            )
+        elif request.agent_id and self._agent_definition_service:
             if workspace_id is None:
                 # Conservative tenant boundary: a key without a workspace
                 # scope must not resolve any workspace's agent definition.
@@ -545,7 +731,11 @@ class AgentService:
                 agent_def, request, workspace_id=workspace_id
             )
 
-        if workspace_id is not None and self._agent_definition_service is not None:
+        if (
+            evaluation is None
+            and workspace_id is not None
+            and self._agent_definition_service is not None
+        ):
             disabled = await self._agent_definition_service.disabled_tool_names(
                 workspace_id
             )
@@ -566,7 +756,7 @@ class AgentService:
                 "knowledge_search tool to be available."
             )
         memory_items: Sequence[MemoryItem] = ()
-        if self._memory_service is not None:
+        if evaluation is None and self._memory_service is not None:
             memory_items = await self._memory_service.retrieve_for_agent(
                 resolve_memory_owner_scope(context.identity),
                 request.message,
@@ -582,6 +772,7 @@ class AgentService:
             run_registry.export_schemas(),
             base_prompt=base_prompt,
             memory_items=memory_items,
+            evaluation=evaluation,
         )
         initial_state = AgentState(
             run_id="quota-estimate",
@@ -613,7 +804,7 @@ class AgentService:
             reserved_prompt_tokens = prompt_tokens
 
         model.set_prompt_reservation_guard(ensure_prompt_reservation)
-        if self._recorder_factory is None:
+        if self._recorder_factory is None or evaluation is not None:
             if observer is None:
                 runtime = self._runtime_factory(model, None, tool_executor=run_executor)
             else:
@@ -668,14 +859,20 @@ class AgentService:
                     ),
                     return_quota_failure_result=True,
                 )
-            except QuotaExceededError:
+            except (QuotaExceededError, LookupError, ValidationError) as exc:
+                if evaluation is None and not isinstance(exc, QuotaExceededError):
+                    raise
                 if model.has_model_call:
                     elapsed_ms = (time.monotonic() - started) * 1000
                     await self._record_usage(
                         context=context,
                         model=model,
                         answer=None,
-                        stop_reason="quota_exceeded",
+                        stop_reason=(
+                            "quota_exceeded"
+                            if isinstance(exc, QuotaExceededError)
+                            else "access_revoked"
+                        ),
                         latency_ms=elapsed_ms,
                     )
                 raise
@@ -697,7 +894,10 @@ class AgentService:
                 await lifecycle.settle()
 
         if result.status.value == "failed" and not quota_failure:
-            raise self._map_runtime_failure(result)
+            if evaluation is None:
+                raise self._map_runtime_failure(result)
+            # The terminal event may carry the provider's raw error as well.
+            result = replace(result, error=result.stop_reason.value, events=())
 
         outcome = AgentRunOutcome(
             result=result,
@@ -710,7 +910,25 @@ class AgentService:
         )
         if quota_failure and observer is None and not streaming:
             raise QuotaExceededError("Quota exceeded.")
+        if evaluation is not None:
+            await check_access()
+            if not model.has_model_call or model.has_unanswered_decision:
+                return replace(
+                    outcome,
+                    prompt_tokens=None,
+                    completion_tokens=None,
+                    estimated_usage=True,
+                )
         return outcome
+
+    async def _protocol_prompt(self, workspace_id: str | None) -> str:
+        if self._prompt_registry is None:
+            return BUILTIN_AGENT_PROTOCOL_PROMPT
+        return await self._prompt_registry.render(
+            "agent_protocol",
+            fallback=BUILTIN_AGENT_PROTOCOL_PROMPT,
+            workspace_id=workspace_id,
+        )
 
     async def _render_agent_base_prompt(
         self,
@@ -727,15 +945,10 @@ class AgentService:
         """
 
         registry = self._prompt_registry
+        protocol = await self._protocol_prompt(workspace_id)
         if registry is None:
-            protocol = BUILTIN_AGENT_PROTOCOL_PROMPT
             rag = BUILTIN_RAG_PRESET_PROMPT if request.preset == "rag" else None
         else:
-            protocol = await registry.render(
-                "agent_protocol",
-                fallback=BUILTIN_AGENT_PROTOCOL_PROMPT,
-                workspace_id=workspace_id,
-            )
             rag = (
                 await registry.render(
                     "rag_preset",
