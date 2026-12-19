@@ -34,6 +34,21 @@ class MockProvider:
             if self._is_agent_decision(payload)
             else _MOCK_CHAT_TEXT
         )
+        # A deterministic interactive scenario; never run text supplied by a user.
+        messages = payload.get("messages")
+        if self._is_agent_decision(payload) and isinstance(messages, list) and messages:
+            latest = messages[-1]
+            if isinstance(latest, dict):
+                state = str(latest.get("content", "")).partition("Agent state:\n")[2]
+                if state == "user: 演示人工审批":
+                    content = (
+                        '{"type":"tool_call","call_id":"demo-calculation",'
+                        '"name":"code_executor","arguments":{"code":"sum([2, 3, 5])"}}'
+                    )
+                elif state == "user: 演示人工审批\ntool: 10":
+                    content = (
+                        '{"type":"final_answer","answer":"已执行获批计算，结果为 10。"}'
+                    )
         return {
             "model": payload.get("model", self._default_model),
             "created_at": "2026-08-02T00:00:00Z",

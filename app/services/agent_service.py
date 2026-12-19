@@ -15,19 +15,29 @@ from app.agent_config.service import AgentDefinitionService
 from app.agents import (
     AgentAnswerChunk,
     AgentDecision,
+    AgentEventKind,
     AgentMessage,
     AgentModel,
     AgentRunResult,
     AgentRuntime,
     AgentState,
     AgentTool,
+    RunStatus,
     ToolCall,
 )
 from app.agents.runtime import AGENT_QUOTA_FAILURE
+from app.approvals.checkpoint import (
+    AgentCheckpoint,
+    ApprovedToolExecutor,
+    policy_signature,
+    trace_snapshot,
+)
 from app.auth.models import APIKey
 from app.auth.tenant import resolve_tenant_scope
 from app.core.context import RequestContext
 from app.exceptions.base import (
+    ConflictError,
+    MemoryNotFoundError,
     ProviderError,
     QuotaExceededError,
     RAGUnavailableError,
@@ -85,6 +95,8 @@ class AgentRunOutcome:
     prompt_tokens: int | None
     completion_tokens: int | None
     estimated_usage: bool
+    checkpoint: AgentCheckpoint | None = field(default=None, repr=False)
+    active_ms: float | None = None
 
 
 @dataclass(frozen=True)
@@ -216,7 +228,7 @@ class _ChatServiceAgentModel:
         )
         # Keep partial billed usage, but never report it as a full evaluation.
         # A returned response counts even when its decision JSON is invalid.
-        self.has_unanswered_decision = self._evaluation is not None
+        self.has_unanswered_decision = True
         response = await self._chat_service.chat(chat_request)
         self.has_unanswered_decision = False
         self._model_call_count += 1
@@ -601,6 +613,41 @@ class AgentService:
             streaming=streaming,
         )
 
+    async def run_interactive(
+        self,
+        request: AgentRunRequest,
+        *,
+        context: RequestContext,
+        api_key: APIKey,
+        observer: AgentEventObserver | None = None,
+        cancel_event: asyncio.Event | None = None,
+        streaming: bool = False,
+        resume: AgentCheckpoint | None = None,
+    ) -> AgentRunOutcome:
+        """Only direct workspace runs can request a human decision."""
+        identity = context.identity
+        if (
+            not identity
+            or not identity.workspace_id
+            or not identity.user_id
+            or api_key.workspace_id != identity.workspace_id
+            or api_key.user_id != identity.user_id
+            or (resume is not None and api_key.key != resume.key_hash)
+        ):
+            raise ConflictError(
+                "Approval requires the original workspace and requester."
+            )
+        return await self._run_traced(
+            resume.request if resume is not None else request,
+            context=context,
+            api_key=api_key,
+            observer=observer,
+            cancel_event=cancel_event,
+            streaming=streaming,
+            interactive=True,
+            resume=resume,
+        )
+
     async def _run_traced(
         self,
         request: AgentRunRequest,
@@ -611,6 +658,8 @@ class AgentService:
         cancel_event: asyncio.Event | None = None,
         streaming: bool = False,
         evaluation: PromptEvaluationConfig | None = None,
+        interactive: bool = False,
+        resume: AgentCheckpoint | None = None,
     ) -> AgentRunOutcome:
         """Run an interactive request or evaluation in an OpenTelemetry span."""
 
@@ -632,6 +681,8 @@ class AgentService:
                     cancel_event=cancel_event,
                     streaming=streaming,
                     evaluation=evaluation,
+                    interactive=interactive,
+                    resume=resume,
                 )
         except asyncio.CancelledError:
             span.set_attribute("agent.cancelled", True)
@@ -665,6 +716,8 @@ class AgentService:
         cancel_event: asyncio.Event | None = None,
         streaming: bool = False,
         evaluation: PromptEvaluationConfig | None = None,
+        interactive: bool = False,
+        resume: AgentCheckpoint | None = None,
     ) -> AgentRunOutcome:
         """Run an Agent request and settle platform quota and usage boundaries."""
         # ── Resolve agent definition (model / prompt / max_steps / tools) ──
@@ -757,18 +810,36 @@ class AgentService:
             )
         memory_items: Sequence[MemoryItem] = ()
         if evaluation is None and self._memory_service is not None:
-            memory_items = await self._memory_service.retrieve_for_agent(
-                resolve_memory_owner_scope(context.identity),
-                request.message,
-            )
+            owner = resolve_memory_owner_scope(context.identity)
+            if resume is None:
+                memory_items = await self._memory_service.retrieve_for_agent(
+                    owner, request.message
+                )
+            else:
+                # Reload in the original order without marking memories used twice.
+                try:
+                    memory_items = [
+                        await self._memory_service.get_memory(owner, memory_id)
+                        for memory_id in resume.memory_ids
+                    ]
+                except MemoryNotFoundError as exc:
+                    raise ConflictError("Memory changed during approval.") from exc
         resolved_request = (
             request
             if run_model == request.model
             else request.model_copy(update={"model": run_model})
         )
+        prior_tokens = resume.state.token_usage if resume else 0
+        prior_ms = resume.active_ms if resume else 0.0
+        remaining_budget = request.token_budget - prior_tokens
+        remaining_time = request.timeout_seconds - prior_ms / 1000
+        if remaining_budget <= 0 or remaining_time <= 0:
+            raise ConflictError("No remaining run budget.")
         model = _ChatServiceAgentModel(
             self._chat_service,
-            resolved_request,
+            resolved_request.model_copy(update={"token_budget": remaining_budget})
+            if resume
+            else resolved_request,
             run_registry.export_schemas(),
             base_prompt=base_prompt,
             memory_items=memory_items,
@@ -779,6 +850,18 @@ class AgentService:
             user_input=request.message,
             messages=[AgentMessage(role="user", content=request.message)],
         )
+        if resume is not None:
+            if resume.signature != policy_signature(
+                run_registry,
+                model._build_system_prompt(),
+                model.actual_model,
+                run_max_steps,
+            ):
+                raise ConflictError("Agent configuration changed during approval.")
+            initial_state = resume.state
+            run_executor = ApprovedToolExecutor(
+                run_registry, self._granted_permissions, resume
+            )
         reserved_prompt_tokens = model.estimate_prompt_tokens_for_state(initial_state)
         # Match document ingestion's scope while retaining the actual key for quota.
         owner_key_hash = (
@@ -786,7 +869,7 @@ class AgentService:
         )
         reservation = await self._quota_service.reserve(
             api_key.key,
-            max_tokens=request.token_budget,
+            max_tokens=remaining_budget,
             prompt_tokens=reserved_prompt_tokens,
             workspace_id=workspace_id,
         )
@@ -840,6 +923,14 @@ class AgentService:
                 runtime_kwargs: dict[str, object] = {
                     "tool_context_metadata": {"owner_key_hash": owner_key_hash}
                 }
+                if interactive:
+
+                    def needs_review(call: ToolCall) -> bool:
+                        return run_executor.requires_approval(call.name, call.arguments)
+
+                    runtime_kwargs["approval_required"] = needs_review
+                    if resume is not None:
+                        runtime_kwargs["resume_state"] = resume.state
                 if streaming:
                     runtime_kwargs["stream_answer"] = True
                 runtime_run = cast(
@@ -851,7 +942,7 @@ class AgentService:
                     runtime_run(
                         request.message,
                         max_steps=run_max_steps,
-                        timeout=request.timeout_seconds,
+                        timeout=remaining_time,
                         token_budget=request.token_budget,
                         request_id=context.request_id,
                         model=model.actual_model,
@@ -879,34 +970,84 @@ class AgentService:
 
             elapsed_ms = (time.monotonic() - started) * 1000
             quota_failure = result.error == AGENT_QUOTA_FAILURE
-            await self._record_usage(
-                context=context,
-                model=model,
-                answer=result.answer,
-                stop_reason=(
-                    "quota_exceeded" if quota_failure else result.stop_reason.value
-                ),
-                latency_ms=elapsed_ms,
-            )
+            # Waiting reservations are settled per segment. Never bill the
+            # initial decision again on a tool-only continuation.
+            if resume is None or model.has_model_call:
+                await self._record_usage(
+                    context=context,
+                    model=model,
+                    answer=result.answer,
+                    stop_reason=(
+                        "quota_exceeded" if quota_failure else result.stop_reason.value
+                    ),
+                    latency_ms=elapsed_ms,
+                )
             if quota_failure:
                 await lifecycle.release()
             else:
                 await lifecycle.settle()
 
         if result.status.value == "failed" and not quota_failure:
-            if evaluation is None:
+            if evaluation is None and resume is None:
                 raise self._map_runtime_failure(result)
             # The terminal event may carry the provider's raw error as well.
-            result = replace(result, error=result.stop_reason.value, events=())
+            result = replace(
+                result,
+                error=result.stop_reason.value,
+                events=trace_snapshot(result.events) if resume else (),
+            )
 
+        prompt_tokens = model.prompt_tokens
+        completion_tokens = model.completion_tokens
+        active_ms = elapsed_ms + prior_ms
+        if resume is not None:
+            if model.has_unanswered_decision:
+                prompt_tokens = completion_tokens = None
+            if prompt_tokens is not None:
+                prompt_tokens += resume.prompt_tokens
+            if completion_tokens is not None:
+                completion_tokens += resume.completion_tokens
+            merged = tuple(
+                e for e in resume.events if e.kind != AgentEventKind.RUN_STOPPED
+            ) + tuple(e for e in result.events if e.kind != AgentEventKind.RUN_STARTED)
+            result = replace(
+                result,
+                events=tuple(replace(e, sequence=i) for i, e in enumerate(merged, 1)),
+            )
+        checkpoint = None
+        if result.status == RunStatus.WAITING_APPROVAL:
+            if not interactive or prompt_tokens is None or completion_tokens is None:
+                raise ConflictError("Cannot create a checkpoint without usage.")
+            call = result.state.steps[-1].decision.tool_calls[0]
+            descriptor = run_registry.get_descriptor(call.name)
+            if descriptor is None or run_max_steps > MAX_AGENT_MAX_STEPS:
+                raise ConflictError("Tool or run configuration cannot be approved.")
+            effective_model = run_model or self._chat_service.default_model
+            checkpoint = AgentCheckpoint(
+                request=request,
+                state=result.state,
+                events=trace_snapshot(result.events),
+                key_hash=api_key.key,
+                memory_ids=tuple(item.id for item in memory_items),
+                risk=descriptor.risk_level,
+                signature=policy_signature(
+                    run_registry,
+                    model._build_system_prompt(),
+                    effective_model,
+                    run_max_steps,
+                ),
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                active_ms=active_ms,
+            )
         outcome = AgentRunOutcome(
             result=result,
             model=model.actual_model,
-            prompt_tokens=model.prompt_tokens,
-            completion_tokens=model.completion_tokens,
-            estimated_usage=(
-                model.prompt_tokens is None or model.completion_tokens is None
-            ),
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            estimated_usage=prompt_tokens is None or completion_tokens is None,
+            checkpoint=checkpoint,
+            active_ms=active_ms if resume else None,
         )
         if quota_failure and observer is None and not streaming:
             raise QuotaExceededError("Quota exceeded.")

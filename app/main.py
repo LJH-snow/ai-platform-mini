@@ -10,6 +10,7 @@ from app.api.admin import router as admin_router
 from app.api.admin_billing import router as admin_billing_router
 from app.api.agent import router as agent_router
 from app.api.agents import router as agents_router
+from app.api.approvals import router as approvals_router
 from app.api.auth import router as auth_router
 from app.api.benchmarks import router as benchmarks_router
 from app.api.billing import router as billing_router
@@ -75,6 +76,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     mcp_manager = None
     ingestion_queue: RAGIngestionQueue | None = None
     workflow_checkpointer: PostgresWorkflowCheckpointer | None = None
+    approval_worker: asyncio.Task[None] | None = None
     db_initialized = False
 
     try:
@@ -132,6 +134,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
 
         await _bootstrap_keys(settings)
+        approval_worker = asyncio.create_task(_expire_approvals())
         yield
     except Exception:
         logger.exception("Application startup failed")
@@ -142,6 +145,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # BaseException.  Use a nested try/finally to guarantee it.
         cancellation: asyncio.CancelledError | None = None
         try:
+            if approval_worker is not None:
+                approval_worker.cancel()
+                try:
+                    await asyncio.gather(approval_worker, return_exceptions=True)
+                except asyncio.CancelledError as exc:
+                    cancellation = exc
             if ingestion_queue is not None:
                 try:
                     await ingestion_queue.stop()
@@ -213,6 +222,17 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             raise cancellation
 
 
+async def _expire_approvals() -> None:
+    from app.core.container import provide_approval_service
+
+    while True:
+        await asyncio.sleep(30)
+        try:
+            await provide_approval_service().expire_due()
+        except Exception:
+            logger.error("Approval expiry sweep failed")
+
+
 async def _bootstrap_keys(settings: Settings) -> None:
     from app.auth.dependencies import provide_api_key_service
 
@@ -245,6 +265,7 @@ async def _bootstrap_seeds() -> None:
         )
         from app.prompts.seeds import seed_prompt_registry
         from app.tools.calculator import CalculatorTool
+        from app.tools.code_executor import CodeExecutorTool
         from app.tools.knowledge_search import KnowledgeSearchTool
 
         registry = provide_prompt_registry()
@@ -253,21 +274,14 @@ async def _bootstrap_seeds() -> None:
         agent_svc = provide_agent_definition_service()
         # Export tool schemas from the tool classes so the seed and the
         # runtime registry can never drift apart.
-        calculator = CalculatorTool()
-        await agent_svc.seed_tool(
-            name=calculator.name,
-            description=calculator.description,
-            parameters_schema=dict(calculator.input_schema),
-            enabled_by_default=True,
-            owner="builtin",
-        )
-        await agent_svc.seed_tool(
-            name=KnowledgeSearchTool.name,
-            description=KnowledgeSearchTool.description,
-            parameters_schema=dict(KnowledgeSearchTool.input_schema),
-            enabled_by_default=True,
-            owner="builtin",
-        )
+        for tool in (CalculatorTool, CodeExecutorTool, KnowledgeSearchTool):
+            await agent_svc.seed_tool(
+                name=tool.name,
+                description=tool.description,
+                parameters_schema=dict(tool.input_schema),
+                enabled_by_default=True,
+                owner="builtin",
+            )
         await _seed_billing_plans()
         logger.info("Seeds bootstrap complete.")
     except Exception:
@@ -314,6 +328,7 @@ def create_app() -> FastAPI:
     app.include_router(memory_router)
     app.include_router(multi_agent_router)
     app.include_router(agent_router)
+    app.include_router(approvals_router)
     app.include_router(openai_router)
     app.include_router(rag_router)
     app.include_router(runs_router)

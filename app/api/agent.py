@@ -6,7 +6,7 @@ import logging
 import math
 import re
 from collections.abc import AsyncIterator, Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, Request, Response
@@ -19,6 +19,7 @@ from app.agents.models import (
     AgentEventKind,
     AgentStep,
     RunStatus,
+    StopReason,
     ToolCall,
     ToolResult,
 )
@@ -28,6 +29,7 @@ from app.agents.stream import (
     AgentStreamSetupError,
 )
 from app.api.redaction import sanitize_public_rag_content, sanitize_public_text
+from app.approvals.service import ApprovalService
 from app.auth.models import APIKey
 from app.auth.tenant import resolve_tenant_scope
 from app.conversations.memory import (
@@ -38,6 +40,7 @@ from app.conversations.memory import (
 from app.conversations.service import ConversationService
 from app.core.container import (
     provide_agent_run_record_service,
+    provide_approval_service,
     provide_conversation_service,
 )
 from app.core.context import RequestContext
@@ -119,6 +122,9 @@ async def create_agent_run(
     record_service: Annotated[
         AgentRunRecordService | None, Depends(provide_agent_run_record_service)
     ] = None,
+    approvals: Annotated[
+        ApprovalService | None, Depends(provide_approval_service)
+    ] = None,
 ) -> AgentRunResponse:
     """Execute one synchronous Agent Run through the application service."""
     context: RequestContext = http_request.state.context
@@ -144,23 +150,21 @@ async def create_agent_run(
                 "history": merged_history,
             }
         )
-    outcome = await service.run(request, context=context, api_key=api_key)
-    public_response = _to_response(outcome, thread_id=thread_id)
-    await _persist_agent_run(
-        record_service, public_response, request, context, api_key, outcome.model
+    execute = (
+        service.run_interactive
+        if api_key.user_id and api_key.workspace_id
+        else service.run
     )
-    if (
-        conversation_service is not None
-        and owner_key_hash is not None
-        and thread_id is not None
-    ):
-        await persist_turn(
-            conversation_service,
-            owner_key_hash=owner_key_hash,
-            thread_id=thread_id,
-            user_content=request.message,
-            assistant_content=public_response.answer,
-        )
+    outcome = await execute(request, context=context, api_key=api_key)
+    public_response = await publish_agent_segment(
+        outcome,
+        request,
+        context,
+        api_key,
+        approvals,
+        record_service,
+        conversation_service,
+    )
     _set_rate_limit_headers(http_request, response)
     return public_response
 
@@ -181,6 +185,9 @@ async def stream_agent_run(
     ] = None,
     record_service: Annotated[
         AgentRunRecordService | None, Depends(provide_agent_run_record_service)
+    ] = None,
+    approvals: Annotated[
+        ApprovalService | None, Depends(provide_approval_service)
     ] = None,
 ) -> StreamingResponse:
     """Stream real Runtime lifecycle events and provider answer deltas."""
@@ -212,7 +219,12 @@ async def stream_agent_run(
 
     async def produce() -> None:
         try:
-            outcome = await service.run(
+            execute = (
+                service.run_interactive
+                if api_key.user_id and api_key.workspace_id
+                else service.run
+            )
+            outcome = await execute(
                 request,
                 context=context,
                 api_key=api_key,
@@ -220,27 +232,17 @@ async def stream_agent_run(
                 cancel_event=cancel_event,
                 streaming=True,
             )
-            public_response = _to_response(outcome, thread_id=thread_id)
-            await _persist_agent_run(
-                record_service,
-                public_response,
+            public_response = await publish_agent_segment(
+                outcome,
                 request,
                 context,
                 api_key,
-                outcome.model,
+                approvals,
+                record_service,
+                conversation_service,
             )
-            if (
-                conversation_service is not None
-                and owner_key_hash is not None
-                and thread_id is not None
-            ):
-                await persist_turn(
-                    conversation_service,
-                    owner_key_hash=owner_key_hash,
-                    thread_id=thread_id,
-                    user_content=request.message,
-                    assistant_content=public_response.answer,
-                )
+            if public_response.approval_id:
+                stream.publish_approval(public_response.approval_id)
         except Exception:
             stream.fail_unexpected()
             return
@@ -324,7 +326,10 @@ async def _stream_events(
                 )
                 yield f"event: stream_error\ndata: {payload}\n\n"
                 break
-            yield _serialize_sse(_to_stream_event(item, request_id, thread_id))
+            frame = _to_stream_event(item, request_id, thread_id)
+            if item.status is RunStatus.WAITING_APPROVAL:
+                frame.approval_id = stream.approval_id
+            yield _serialize_sse(frame)
             if item.kind is AgentEventKind.RUN_STOPPED:
                 break
             receive_task = asyncio.create_task(stream.receive())
@@ -335,6 +340,46 @@ async def _stream_events(
         if not producer.done():
             cancel_event.set()
         await asyncio.gather(producer, return_exceptions=True)
+
+
+async def publish_agent_segment(
+    outcome: AgentRunOutcome,
+    request: AgentRunRequest,
+    context: RequestContext,
+    api_key: APIKey,
+    approvals: ApprovalService | None,
+    records: AgentRunRecordService | None,
+    conversations: ConversationService | None,
+) -> AgentRunResponse:
+    """Publish a pause only after saving its run, and persist a turn once."""
+    response = _to_response(outcome, thread_id=request.thread_id)
+    await _persist_agent_run(
+        records, response, request, context, api_key, outcome.model
+    )
+    if outcome.checkpoint is not None:
+        if approvals is None:
+            raise RuntimeError("Approval storage is unavailable.")
+        try:
+            await approvals.enqueue(outcome.checkpoint, api_key)
+        except Exception:
+            if records is not None and api_key.workspace_id:
+                await records.close_waiting(
+                    api_key.workspace_id,
+                    response.run_id,
+                    outcome.checkpoint.id,
+                    StopReason.APPROVAL_FAILED,
+                    datetime.now(UTC),
+                )
+            raise
+    elif conversations is not None and request.thread_id:
+        await persist_turn(
+            conversations,
+            owner_key_hash=resolve_tenant_scope(context.identity),
+            thread_id=request.thread_id,
+            user_content=request.message,
+            assistant_content=response.answer,
+        )
+    return response
 
 
 async def _persist_agent_run(
@@ -694,14 +739,17 @@ def _to_response(
     if outcome.prompt_tokens is not None and outcome.completion_tokens is not None:
         total_tokens = outcome.prompt_tokens + outcome.completion_tokens
     started_at, completed_at, duration_ms = _run_timing(result.events)
+    if outcome.active_ms is not None:
+        duration_ms = min(120_000.0, outcome.active_ms)
     return AgentRunResponse(
         run_id=result.run_id,
+        approval_id=outcome.checkpoint.id if outcome.checkpoint is not None else None,
         thread_id=thread_id,
         status=result.status,
         answer=result.answer,
         stop_reason=result.stop_reason,
         started_at=started_at,
-        completed_at=completed_at,
+        completed_at=None if outcome.checkpoint else completed_at,
         duration_ms=duration_ms,
         steps=[_to_step_summary(step, result.events) for step in result.state.steps],
         events=[

@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     conversation_history_max_prompt_tokens: int = Field(default=4096, ge=100, le=32768)
     conversation_history_summary_max_chars: int = Field(default=2000, ge=100, le=20000)
 
+    agent_approval_ttl_seconds: int = Field(default=900, ge=1, le=86400)
+
     rate_limit_enabled: bool = True
     rate_limit_per_minute: int = 60
     auth_ip_rate_limit_enabled: bool = True

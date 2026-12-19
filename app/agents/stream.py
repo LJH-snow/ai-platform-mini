@@ -30,12 +30,18 @@ class AgentEventStream:
         self._terminal_observed = False
         self._run_id: str | None = None
         self._last_sequence: int | None = None
+        self._waiting: AgentEvent | None = None
+        self.approval_id: str | None = None
 
     def observe(self, event: AgentEvent) -> None:
         if event.kind is AgentEventKind.RUN_STARTED:
             self._run_started_observed = True
             self._run_id = event.run_id
         elif event.kind is AgentEventKind.RUN_STOPPED:
+            if event.status is RunStatus.WAITING_APPROVAL:
+                # Do not advertise a checkpoint before its transaction commits.
+                self._waiting = event
+                return
             self._terminal_observed = True
         self._last_sequence = (
             event.sequence
@@ -43,6 +49,14 @@ class AgentEventStream:
             else max(self._last_sequence, event.sequence)
         )
         self._queue.put_nowait(event)
+
+    def publish_approval(self, approval_id: str) -> None:
+        if self._waiting is None or self._terminal_observed:
+            raise RuntimeError("No pending approval event.")
+        self.approval_id = approval_id
+        self._terminal_observed = True
+        self._queue.put_nowait(self._waiting)
+        self._waiting = None
 
     def close(self) -> None:
         self._queue.put_nowait(AgentStreamClosed())

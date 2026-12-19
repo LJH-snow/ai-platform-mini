@@ -20,6 +20,10 @@ class APIKeyService:
 
     async def validate(self, raw_key: str) -> APIKey:
         key_hash = hash_api_key(raw_key)
+        return await self.validate_hash(key_hash)
+
+    async def validate_hash(self, key_hash: str) -> APIKey:
+        """Recheck an internal key reference without storing a bearer token."""
         record = await self._repository.find_by_key_hash(key_hash)
         if record is None:
             raise AuthenticationError("Invalid API key.")

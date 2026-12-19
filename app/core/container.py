@@ -30,6 +30,7 @@ from app.workflows.repository import WorkflowRunRepository
 
 if TYPE_CHECKING:
     from app.agent_config.service import AgentDefinitionService
+    from app.approvals.service import ApprovalService
     from app.audit.service import AuditService
     from app.billing.entitlement import EntitlementService
     from app.billing.repository import BillingRepository
@@ -82,6 +83,29 @@ def provide_agent_run_record_service() -> AgentRunRecordService | None:
     if get_engine() is None:
         return None
     return AgentRunRecordService(provide_session_factory())
+
+
+@lru_cache
+def provide_approval_service() -> ApprovalService:
+    from app.approvals.repository import (
+        ApprovalRepository,
+        InMemoryApprovalRepository,
+        PostgresApprovalRepository,
+    )
+    from app.approvals.service import ApprovalService
+
+    settings = get_settings()
+    repository: ApprovalRepository
+    if settings.auth_storage == "postgres":
+        repository = PostgresApprovalRepository(provide_session_factory())
+    else:
+        repository = InMemoryApprovalRepository()
+    return ApprovalService(
+        repository,
+        provide_audit_service(),
+        provide_agent_run_record_service(),
+        settings.agent_approval_ttl_seconds,
+    )
 
 
 @lru_cache
@@ -768,6 +792,7 @@ def clear_container_cache() -> None:
     provide_memory_service.cache_clear()
     provide_memory_repository.cache_clear()
     provide_agent_service.cache_clear()
+    provide_approval_service.cache_clear()
     provide_agent_run_record_service.cache_clear()
     provide_multi_agent_run_record_service.cache_clear()
     provide_workflow_service.cache_clear()
