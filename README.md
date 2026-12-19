@@ -11,6 +11,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
 - [技术栈](#技术栈)
 - [架构总览](#架构总览)
 - [核心能力](#核心能力)
+- [Agent 人工审批](#agent-人工审批)
 - [Prompt 版本对比评测](#prompt-版本对比评测)
 - [前端平台](#前端平台)
 - [快速开始](#快速开始)
@@ -59,7 +60,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
   计费计划、审计日志；RAG 文档按租户隔离；Prompt、原始 Tool payload、Provider
   响应和敏感信息不公开。
 - 公开认证端点按 IP 限流（默认 20 次/分钟，可通过环境变量调整或关闭）。
-- **工程质量**：后端 104 个测试文件、1232 个测试用例（默认 1179 通过、53 个
+- **工程质量**：后端 109 个测试文件、1332 个测试用例（默认 1267 通过、65 个
   PostgreSQL 集成用例按需启用）+ 前端 Vitest/Playwright/a11y 门禁、真实浏览器
   验证、失败/超时/断连回归、多 Python 版本 CI 和 Code Review 记录。
 
@@ -175,11 +176,9 @@ trace + metrics"]
   未知 Token 用量不会被伪装成 0
 - `POST /api/v1/agent/runs`（同步）与 `POST /api/v1/agent/runs/stream`（SSE）：
   复用现有鉴权、限流、配额、Usage 和统一异常边界
-- Tool Registry/Executor：Schema 参数校验、超时、异常安全归一化、输出截断和
-  工具 Schema 导出；内置低风险 `calculator`（AST 白名单，不使用 `eval()`）、
-  `code_executor`（受限 Python 沙箱，允许基础容器/数学函数，禁用 import、
-  函数/类定义、with/try/raise 与 dunder 名称，线程池 5 秒超时）与
-  `knowledge_search`（RAG 工具），默认不开放任意文件、网络或 Shell 能力
+- 工具注册表和执行器支持参数校验、超时、异常归一化、输出截断和 Schema 导出。
+  `calculator` 与 `knowledge_search` 属于低风险工具。高风险的 `code_executor`
+  在交互式 Agent 中须经人工审批，并且只接受有限的纯数值运算。
 - MCP foundation：stdio JSON-RPC Client、工具发现、allowlist、
   `MCPToolAdapter`、生命周期 health/readiness 查询；不可用 Server 被隔离，
   不阻断其他 Server
@@ -197,6 +196,56 @@ trace + metrics"]
   子任务支持可选 `agent_id` 走真实 Agent Runtime（工具/RAG/记忆/预算/取消），
   `POST /multi-agent/benchmark` 与 `GET /multi-agent/benchmark/runs` 提供
   单 Agent vs 多 Agent 对比评测
+
+### Agent 人工审批
+
+在 **对话工作台 → Agent Run** 发起任务。已绑定用户与工作空间的交互式运行遇到
+有效的中高风险工具调用时，会在执行前暂停。只有注册表中可用、参数符合 Schema、
+满足权限要求的工具才会进入审批。普通 Chat、PDF 工作流、多 Agent 子任务、
+工作流节点和自动评测沿用原有执行策略，不能借审批接口提升权限。
+
+**本地演示**
+
+1. 用 `LLM_PROVIDER=mock` 启动后端，在页面注册一个账号，切换到 Agent Run。
+2. 输入 `演示人工审批`，点击「运行 Agent」。模拟模型会请求计算 `sum([2, 3, 5])`。
+3. 点击「查看审批」，核对工作空间、申请人、工具名、风险和参数，填写可选意见。
+   点击「批准执行」后需再次确认。批准后系统执行本次计算并恢复原运行，
+   答复应为「已执行获批计算，结果为 10。」。
+4. 也可以在左侧「审批中心」中拒绝或查看历史。拒绝会终止本次运行，不会调用工具。
+   本地演示只使用固定的示例表达式，不会把输入框的任意文本当成代码执行。
+
+**权限与结果**
+
+| 身份 | 可见范围 | 可执行操作 |
+| --- | --- | --- |
+| 使用登录凭证的空间所有者或管理员 | 本空间全部请求 | 查看可审核参数、批准或拒绝，可处理自己的请求 |
+| 使用登录凭证的普通成员 | 自己发起的请求 | 查看进度、拒绝自己的请求 |
+| 只读成员或固定的个人 Key | 自己发起的请求 | 查看状态 |
+| 未绑定工作空间的 Key | 无 | 无法通过审批放行工具 |
+
+每个请求只对应一个运行步骤和一次工具调用。同一工具再次出现时要重新审批。
+客户端只可提交最多 500 字的 `feedback`。服务端恢复前重新校验发起者的 Key、
+成员角色、Agent 状态、可用工具和提示词上下文，并把用量计回原申请人。
+审批决定和运行结果分开显示。获批工具成功执行后，后续模型步骤仍可能失败或再次等待审批。
+
+**保存与恢复**
+
+- 等待期限由 `AGENT_APPROVAL_TTL_SECONDS` 控制，默认 900 秒，可设 1–86400 秒。
+  等待期间不占用模型请求或配额预留。恢复沿用原 `run_id` 和剩余步数、Token、执行时间。
+  暂停时不写入半段对话，恢复结束后才写入该轮消息。
+- `AUTH_STORAGE=postgres` 时启动自动创建 `agent_approvals` 表，待处理请求可跨重启。
+  需要同时保留会话和记忆时，请将 `CONVERSATION_STORAGE` 与 `MEMORY_STORAGE` 也设为
+  `postgres`。内存模式仅适用于单进程，重启后不保留审批。
+- 可恢复的私有检查点最多 1 MiB，包含请求上下文、前序工具结果、参数及凭证哈希。
+  数据库以 JSON 存储，应限制数据库和备份的访问权限。列表、运行历史和审计不提供
+  私有检查点。领取执行权、拒绝或过期后清除该检查点。已处理记录只保留审批信息和结果摘要。
+- 参数预览长于 1200 字符、命中敏感信息规则、无法完整展示或检查点过大时，禁止批准。
+  `code_executor` 额外限制为最多 256 个可打印 ASCII 字符的数值表达式，
+  包括基本算术及 `sum`、`min`、`max`、`len` 对有限数列的聚合。该工具在同一进程的
+  线程池执行，不提供进程级隔离。可以在 Tool Center 禁用。
+- 服务端按工作空间原子领取执行权，重复处理返回 409，已过期返回 410。
+  后台每 30 秒检查到期请求。若进程中断导致记录处于执行中超过 5 分钟，
+  后台将其标为失败并禁止重放。外部操作可能已经生效，应先核实工具端状态。
 
 ### RAG 检索增强与安全
 
@@ -361,6 +410,7 @@ trace + metrics"]
 - **知识库**：文档上传（6 种格式）、任务状态、文档列表/删除/预览、
   RAG readiness 状态机
 - **Prompt Studio** 支持版本保存、激活、回滚、双版本评测和逐题结果回看
+- **审批中心** 支持中高风险工具的预览、确认、拒绝、历史和续跑结果查看。
 - **Agent Studio**：Agent 定义（模型/Prompt 版本/工具勾选/步数/温度）、
   Benchmark 运行与历史
 - **多 Agent 编排**：任务输入 + 运行配置（子任务数/并发/失败策略/超时/预算）、
@@ -484,6 +534,10 @@ GitHub Actions（`.github/workflows/ci.yml`）4 个 job：
 | POST | `/api/v1/chat/rag` | RAG 增强 chat（需 `RAG_ENABLED=true`） |
 | POST | `/api/v1/agent/runs` | 有界 Agent Run（同步 JSON） |
 | POST | `/api/v1/agent/runs/stream` | Agent SSE 流（生命周期事件 + 回答增量） |
+| GET | `/api/v1/agent/approvals` | 当前空间的可见审批，支持 `status` 和 `limit`，默认最近 50 条 |
+| GET | `/api/v1/agent/approvals/{id}` | 审批详情、当前权限及受限参数预览 |
+| POST | `/api/v1/agent/approvals/{id}/approve` | 领取一次执行权并同步续跑，返回审批详情及运行摘要 |
+| POST | `/api/v1/agent/approvals/{id}/reject` | 拒绝并停止该次运行，可附带意见 |
 | POST | `/api/v1/multi-agent/runs` | Supervisor 拆分 + Orchestrator 编排的同步多 Agent Run |
 | POST | `/api/v1/multi-agent/runs/stream` | 多 Agent SSE 流（序号单调的生命周期事件 + 子任务时间线） |
 | GET | `/api/v1/multi-agent/runs` | 租户多 Agent Run 列表（跨租户 404） |
@@ -671,6 +725,11 @@ GitHub Actions（`.github/workflows/ci.yml`）4 个 job：
 
 ### Agent SSE 事件契约
 
+交互式运行暂停时，同步响应返回 `status=waiting_approval`、
+`stop_reason=approval_required` 和 `approval_id`。SSE 在成功保存审批后以
+`run_stopped` 帧返回相同字段并关闭当前连接。批准后从审批详情的 `result`
+读取结果。若再次暂停，使用新的 `result.approval_id` 进入下一次审批。
+
 `POST /api/v1/agent/runs/stream` 按 `run_id`/`sequence` 发布真实事件：
 `run_started`、`step_planned`（`MODEL_DECISION` 安全投影）、
 `tool_started`/`tool_completed`、`rag_started`、`answer_delta`、终止事件
@@ -801,6 +860,7 @@ API_KEYS=sk-test-key-1:development,sk-admin-key-1:admin
 ADMIN_API_KEYS=sk-admin-key-1
 AUTH_ENABLED=true
 AUTH_STORAGE=memory
+AGENT_APPROVAL_TTL_SECONDS=900
 
 # 会话 / 工作流存储
 CONVERSATION_STORAGE=memory
@@ -966,7 +1026,7 @@ frontend/
 
 scripts/             # ingest / evaluate_rag / demo / 回填脚本
 docs/                # 路线图、设计文档、开发日志
-tests/               # 后端测试（104 个文件、1232 个用例）
+tests/               # 后端测试（109 个文件、1332 个用例）
 ```
 
 ## 设计原则
@@ -1105,3 +1165,5 @@ Sprint 1–M2 的逐条交付、学习总结与 Code Review 沉淀见
     多 Agent 画布和用量统计均按选定空间隔离。
 27. **Sprint M20 Prompt 版本对比评测**支持内置与自定义用例、双版本运行、逐题
     退步分析和工作空间历史。详见[使用说明](#prompt-版本对比评测)。
+28. **Sprint M21 Agent 人工审批**支持工具执行前暂停、单次授权、拒绝、过期和跨重启恢复。
+    入口与权限见[Agent 人工审批](#agent-人工审批)。

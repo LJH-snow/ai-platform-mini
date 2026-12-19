@@ -1,6 +1,6 @@
 # Agent SSE 事件契约
 
-> 阶段 6，2026-08-05
+> 阶段 6，2026-08-05。M21 于 2026-12-19 增加工具审批暂停语义。
 
 ## 范围
 
@@ -28,6 +28,7 @@ data: <one JSON object>
 | --- | --- |
 | `event` | 事件名称，由 SSE `event:` 行和 JSON 中的 `event` 同时表达 |
 | `run_id` | 当前 Run 的真实稳定标识 |
+| `approval_id` | 仅等待审批的终止帧提供，用于读取本次工具调用的审批详情 |
 | `thread_id` | 当前会话记忆线程 ID；未启用会话记忆或线程尚不可用时可能为 `null` |
 | `request_id` | Middleware 生成的 Request ID；可能为 `null` |
 | `sequence` | Runtime 事件序号；事件在 Observer 和 SSE 中按 FIFO 顺序发送 |
@@ -52,6 +53,19 @@ data: <one JSON object>
 字段缺失或为 `null` 时，客户端必须按事件语义安全降级。服务端不会把 Prompt、
 原始 Tool 输入/输出、Provider 原始响应、堆栈、内部路径、API Key 或模型内部决策
 写入 SSE。
+
+## 工具审批暂停（M21）
+
+对于需要人工审批的交互式 Agent 调用，模型规划步骤后，服务端先保存待处理记录，
+再用 `run_stopped` 结束本段 SSE。此帧包含 `status=waiting_approval`、
+`stop_reason=approval_required` 和 `approval_id`。此时待批工具尚未执行，
+客户端不能把 `step_completed` 或连接结束显示成工具成功。若存储失败，不发送待批帧。
+
+从 `GET /api/v1/agent/approvals/{id}` 获取权限和详情。批准或拒绝通过单独的
+POST 请求完成。批准后的结果沿用 `run_id`，原 SSE 不重开。
+若后续步骤再次暂停，`result.approval_id` 对应新请求。原审批 ID 不能重复使用。
+拒绝、过期和恢复失败在历史中分别以 `approval_rejected`、`approval_expired`、
+`approval_failed` 标记。审核用的参数预览只出现在具备权限的审批详情中。
 
 ## 事件生命周期
 
