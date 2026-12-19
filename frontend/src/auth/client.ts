@@ -82,8 +82,29 @@ export const createAuthClient = (options: AuthClientOptions) => {
         body: JSON.stringify({ email, password }),
       }),
 
+    logout: async (apiKey: string, workspaceId: string | null): Promise<boolean> => {
+      const result = await request<{ revoked: boolean }>(
+        '/api/v1/auth/logout',
+        {
+          method: 'POST',
+          headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : {},
+          signal: AbortSignal.timeout(10000),
+        },
+        apiKey,
+      )
+      return result.revoked === true
+    },
+
     /** Get current user profile and workspaces. */
-    me: (apiKey: string) => request<MeResponse>('/api/v1/auth/me', {}, apiKey),
+    me: (apiKey: string, workspaceId?: string | null, signal?: AbortSignal): Promise<MeResponse> =>
+      request<MeResponse>(
+        '/api/v1/auth/me',
+        {
+          headers: workspaceId ? { 'X-Workspace-Id': workspaceId } : {},
+          signal,
+        },
+        apiKey,
+      ),
 
     /** List workspaces for the authenticated user. */
     listWorkspaces: (apiKey: string) =>

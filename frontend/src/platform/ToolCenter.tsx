@@ -89,7 +89,7 @@ export function ToolCenter({ client }: ToolCenterProps): JSX.Element {
                 </div>
                 <label
                   className="switchRow"
-                  title={tool.can_manage ? undefined : '需要 workspace 才能修改工具启用状态'}
+                  title={tool.can_manage ? undefined : '需要工作空间写入权限才能修改工具启用状态'}
                 >
                   <input
                     type="checkbox"

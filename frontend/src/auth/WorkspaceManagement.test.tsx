@@ -1,11 +1,12 @@
 import '@testing-library/jest-dom/vitest'
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen } from '@testing-library/react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import type { AuthClient } from './client.ts'
 import { WorkspaceManagement } from './WorkspaceManagement.tsx'
 import type { WorkspaceSummary } from './types.ts'
+import type { WorkspaceSelection } from './workspace.ts'
 
 type WorkspaceClient = Pick<
   AuthClient,
@@ -17,6 +18,19 @@ const sampleWorkspace: WorkspaceSummary = {
   name: 'Team Alpha',
   role: 'owner',
   member_count: 1,
+}
+
+const selection: WorkspaceSelection = {
+  workspaces: [sampleWorkspace],
+  currentWorkspaceId: 'ws-1',
+  canSwitch: true,
+  switching: false,
+  creating: false,
+  setCreating: vi.fn(),
+  loading: false,
+  error: null,
+  onWorkspaceChange: vi.fn(),
+  onWorkspacesUpdated: vi.fn(),
 }
 
 const createClient = (overrides: Partial<WorkspaceClient> = {}): AuthClient =>
@@ -38,13 +52,12 @@ describe('WorkspaceManagement rename', () => {
       ...sampleWorkspace,
       name: 'Team Renamed',
     }))
-    const listWorkspaces = vi.fn(async () => [sampleWorkspace])
+    const onWorkspacesUpdated = vi.fn()
     render(
       <WorkspaceManagement
-        client={createClient({ renameWorkspace, listWorkspaces })}
+        client={createClient({ renameWorkspace })}
         apiKey="sk-user"
-        currentWorkspaceId="ws-1"
-        onWorkspaceChange={vi.fn()}
+        selection={{ ...selection, onWorkspacesUpdated }}
       />,
     )
 
@@ -55,26 +68,15 @@ describe('WorkspaceManagement rename', () => {
 
     expect(await screen.findByText('工作空间名称已更新')).toBeInTheDocument()
     expect(renameWorkspace).toHaveBeenCalledWith('sk-user', 'ws-1', 'Team Renamed')
-    await waitFor(() => {
-      expect(listWorkspaces).toHaveBeenCalledTimes(2)
-    })
+    expect(onWorkspacesUpdated).toHaveBeenCalledWith([{ ...sampleWorkspace, name: 'Team Renamed' }])
   })
 
   it('does not show the rename form for members', async () => {
-    const listWorkspaces = vi.fn(async () => [
-      {
-        id: 'ws-1',
-        name: 'Team Alpha',
-        role: 'member',
-        member_count: 2,
-      },
-    ])
     render(
       <WorkspaceManagement
-        client={createClient({ listWorkspaces })}
+        client={createClient()}
         apiKey="sk-user"
-        currentWorkspaceId="ws-1"
-        onWorkspaceChange={vi.fn()}
+        selection={{ ...selection, workspaces: [{ ...sampleWorkspace, role: 'member' }] }}
       />,
     )
 

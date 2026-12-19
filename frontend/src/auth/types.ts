@@ -27,6 +27,8 @@ export interface LoginResponse {
 }
 
 export interface MeResponse {
+  active_workspace_id: string | null
+  can_switch_workspace: boolean
   user: AuthUser
   workspaces: WorkspaceSummary[]
 }

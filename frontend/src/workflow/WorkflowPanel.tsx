@@ -1,9 +1,10 @@
 import type { ChangeEvent, FormEvent, JSX } from 'react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { WorkflowClient } from './client.ts'
 import { WorkflowApiError, WorkflowNetworkError } from './client.ts'
 import type { WorkflowRunSummary } from './client.ts'
 import type { WorkflowStatus } from './types.ts'
+import { LAST_THREAD_STORAGE_KEY, THREAD_STORAGE_KEY } from './session.ts'
 
 type WorkflowPanelProps = {
   apiKeyConfigured: boolean
@@ -49,12 +50,6 @@ const safeErrorMessage = (error: unknown): string => {
 }
 
 const POLL_INTERVAL_MS = 3000
-// Last workflow thread id, kept per user session so returning to the
-// page restores the in-flight or completed task instead of losing it.
-const THREAD_STORAGE_KEY = 'ai-platform.workflow-thread'
-// Last completed/terminal task thread id, kept across '新建任务' so the
-// user can re-open a previous result without losing it.
-const LAST_THREAD_STORAGE_KEY = 'ai-platform.workflow-last-thread'
 
 export function WorkflowPanel({ apiKeyConfigured, client }: WorkflowPanelProps): JSX.Element {
   const [pdfFile, setPdfFile] = useState<File | null>(null)
@@ -65,6 +60,7 @@ export function WorkflowPanel({ apiKeyConfigured, client }: WorkflowPanelProps):
   const [announcement, setAnnouncement] = useState('工作流面板已准备就绪。')
   const [feedback, setFeedback] = useState('')
   const [actionLoading, setActionLoading] = useState(false)
+  const mounted = useRef(false)
   const pollTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const isFetchingRef = useRef(false)
   const abortController = useRef<AbortController | null>(null)
@@ -88,6 +84,7 @@ export function WorkflowPanel({ apiKeyConfigured, client }: WorkflowPanelProps):
       const poll = async (): Promise<void> => {
         try {
           const status = await client.getStatus(savedThreadId)
+          if (!mounted.current) return
           setWorkflow(status)
           if (status.status === 'running') {
             setPanelState('polling')
@@ -107,8 +104,10 @@ export function WorkflowPanel({ apiKeyConfigured, client }: WorkflowPanelProps):
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [apiKeyConfigured, client])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    mounted.current = true
     return () => {
+      mounted.current = false
       stopPolling()
     }
   }, [stopPolling])
@@ -179,6 +178,7 @@ export function WorkflowPanel({ apiKeyConfigured, client }: WorkflowPanelProps):
 
     try {
       const status = await client.uploadPdf(pdfFile, topic)
+      if (!mounted.current) return
       sessionStorage.setItem(THREAD_STORAGE_KEY, status.threadId)
       sessionStorage.setItem(LAST_THREAD_STORAGE_KEY, status.threadId)
       handleStatus(status)
@@ -220,6 +220,7 @@ export function WorkflowPanel({ apiKeyConfigured, client }: WorkflowPanelProps):
     setAnnouncement('正在拒绝并重新分析…')
     try {
       const status = await client.reject(workflow.threadId, trimmed)
+      if (!mounted.current) return
       sessionStorage.setItem(THREAD_STORAGE_KEY, status.threadId)
       sessionStorage.setItem(LAST_THREAD_STORAGE_KEY, status.threadId)
       handleStatus(status)

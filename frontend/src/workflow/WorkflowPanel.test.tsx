@@ -78,6 +78,26 @@ describe('WorkflowPanel', () => {
     expect(screen.getByText(/未配置 API Key/)).toBeInTheDocument()
   })
 
+  it('does not restore a stale thread when an upload resolves after leaving the workspace', async () => {
+    let finish!: (status: WorkflowStatus) => void
+    const pending = new Promise<WorkflowStatus>((resolve) => {
+      finish = resolve
+    })
+    const client = createClient({ uploadPdf: () => pending })
+    const user = userEvent.setup({ delay: null })
+    const { unmount } = render(<WorkflowPanel apiKeyConfigured client={client} />)
+    await user.upload(
+      screen.getByLabelText('选择 PDF 文件'),
+      new File(['pdf'], 'sample.pdf', { type: 'application/pdf' }),
+    )
+    await user.click(screen.getByRole('button', { name: '开始生成报告' }))
+    unmount()
+    finish(pendingStatus)
+    await pending
+    expect(sessionStorage.getItem('ai-platform.workflow-thread')).toBeNull()
+    expect(sessionStorage.getItem('ai-platform.workflow-last-thread')).toBeNull()
+  })
+
   it('uploads pdf and transitions to pending_approval', async () => {
     const client = createClient()
     const user = userEvent.setup({ delay: null })

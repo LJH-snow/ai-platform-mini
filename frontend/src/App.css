@@ -2993,15 +2993,25 @@ select:focus-visible {
 /* ── Workspace switcher ──────────────────────────────────────────── */
 
 .workspaceSwitcher {
+  display: grid;
+  flex: 0 0 min(240px, 85%);
+  min-width: 0;
+  gap: 0.3rem;
   margin-bottom: 0.75rem;
 }
 
 .workspaceSwitcherHint {
   font-size: 0.8rem;
-  color: var(--text-secondary, #888);
+  color: #526177;
+  line-height: 1.5;
+}
+
+.workspaceSwitcherHint[role='alert'] {
+  color: #b42318;
 }
 
 .workspaceSelect {
+  min-width: 0;
   width: 100%;
   padding: 0.4rem 0.5rem;
   border: 1px solid #d1d5db;
@@ -3010,10 +3020,45 @@ select:focus-visible {
   background: #fff;
 }
 
+.workspaceList {
+  display: grid;
+  gap: 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.workspaceSelectButton {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  border: 1px solid #d6deed;
+  border-radius: 10px;
+  background: #fff;
+  color: #253750;
+  overflow-wrap: anywhere;
+  text-align: left;
+}
+
+.workspaceSelectButton[aria-current='true'] {
+  border-color: #315efb;
+  background: #eaf0ff;
+  color: #2048cb;
+  cursor: default;
+  opacity: 1;
+}
+
+.workspaceRole {
+  flex: none;
+  font-size: 0.8rem;
+}
+
 /* ── Member management ───────────────────────────────────────────── */
 
 .memberManagement {
   padding: 1.5rem;
+  overflow-x: auto;
 }
 
 .memberManagement h3 {
@@ -3092,13 +3137,14 @@ select:focus-visible {
 }
 
 .addMemberForm {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 7rem auto;
   gap: 0.5rem;
   margin-bottom: 1.5rem;
 }
 
 .addMemberForm input {
-  flex: 1;
+  min-width: 0;
   padding: 0.45rem 0.6rem;
   border: 1px solid #d1d5db;
   border-radius: 6px;
@@ -3135,6 +3181,7 @@ select:focus-visible {
 
 .memberTable th,
 .memberTable td {
+  overflow-wrap: anywhere;
   padding: 0.5rem 0.75rem;
   border-bottom: 1px solid #e5e7eb;
   text-align: left;
@@ -3162,4 +3209,23 @@ select:focus-visible {
   border-radius: 4px;
   font-size: 0.8rem;
   cursor: pointer;
+}
+
+@media (max-width: 560px) {
+  .workspaceManagementSection,
+  .memberManagement {
+    padding: 1rem 0;
+  }
+
+  .addMemberForm {
+    grid-template-columns: 1fr auto;
+  }
+
+  .addMemberForm input {
+    grid-column: 1 / -1;
+  }
+
+  .memberTable {
+    min-width: 32rem;
+  }
 }

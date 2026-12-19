@@ -1,5 +1,5 @@
 import type { FormEvent, JSX } from 'react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
 import {
   AgentBackendError,
@@ -27,6 +27,13 @@ import { compactAgentTraceEvents } from './agent/trace.ts'
 import { isKnownTool, localizeToolName } from './agent/tool-name.ts'
 import { AdminDashboard, USER_KEY_STORAGE } from './admin/AdminDashboard.tsx'
 import { createAuthClient } from './auth/client.ts'
+import type { MeResponse } from './auth/types.ts'
+import {
+  WORKSPACE_STORAGE,
+  useWorkspaceFetch,
+  useWorkspaceSelection,
+  type WorkspaceSelection,
+} from './auth/workspace.ts'
 import { LoginPage } from './auth/LoginPage.tsx'
 import { RegisterPage } from './auth/RegisterPage.tsx'
 import { WorkspaceSwitcher } from './auth/WorkspaceSwitcher.tsx'
@@ -53,11 +60,12 @@ import { CanvasPage } from './canvas/CanvasPage.tsx'
 import { createCanvasClient } from './canvas/client.ts'
 import { createWorkflowClient } from './workflow/client.ts'
 import { WorkflowPanel } from './workflow/WorkflowPanel.tsx'
+import { clearWorkflowSession } from './workflow/session.ts'
 import { WorkflowBuilder } from './workflow-builder/WorkflowBuilder.tsx'
 import { createWorkflowBuilderClient } from './workflow-builder/client.ts'
 import { MemoryPanel } from './memory/MemoryPanel.tsx'
 import { createMemoryClient } from './memory/client.ts'
-import { getRuntimeConfig } from './chat/config.ts'
+import { getRuntimeConfig, type RuntimeConfig } from './chat/config.ts'
 import type { ChatApiMessage, ChatMessage, ConversationSummary } from './chat/types.ts'
 
 type ConsoleMode = 'chat' | 'agent'
@@ -123,6 +131,7 @@ const createMessage = (role: ChatMessage['role'], content: string): ChatMessage 
 })
 
 const THREAD_ID_STORAGE = 'ai-platform-thread-id'
+const AUTH_SOURCE_STORAGE = 'ai-platform-auth-source'
 
 const RAG_PRESET_QUESTION =
   '请基于知识库内容回答：什么是智能体？必须先调用 knowledge_search；如果没有相关来源，请明确说明知识库没有相关内容，不要使用未检索到的知识进行回答。'
@@ -560,93 +569,163 @@ function TraceStepCard({ step }: { step: AgentTraceStep }): JSX.Element {
   )
 }
 
-function App({ chatClient, agentClient }: AppProps): JSX.Element {
+type SessionState = {
+  revision: number
+  requests: AbortController
+  workspaceId: string | null
+  confirmed: MeResponse | null
+  logoutFailed: boolean
+}
+
+type SessionProps = AppProps & {
+  runtimeConfig: RuntimeConfig
+  session: SessionState
+  page: AppPage
+  setPage: (page: AppPage) => void
+  resetSession: (profile: MeResponse | null, revoke?: Promise<boolean>) => void
+}
+
+function App(props: AppProps): JSX.Element {
   const runtimeConfig = useMemo(() => getRuntimeConfig(), [])
-  const ragStatus = useRagRuntimeStatus(runtimeConfig.apiBaseUrl, runtimeConfig.ragEnabled)
   const [page, setPage] = useState<AppPage>('dashboard')
-  const [userApiKey, setUserApiKey] = useState(
-    () => sessionStorage.getItem(USER_KEY_STORAGE) ?? runtimeConfig.apiKey ?? '',
+  const [session, setSession] = useState<SessionState>(() => ({
+    revision: 0,
+    requests: new AbortController(),
+    workspaceId: sessionStorage.getItem(WORKSPACE_STORAGE),
+    confirmed: null,
+    logoutFailed: false,
+  }))
+
+  // Remount all tenant state together, leaving navigation outside that boundary.
+  const resetSession = (profile: MeResponse | null, revoke?: Promise<boolean>): void => {
+    // End a request scope only on real transitions. StrictMode replays
+    // mount effects without ending the current workspace session.
+    session.requests.abort()
+    const workspaceId = profile?.active_workspace_id ?? null
+    if (workspaceId) sessionStorage.setItem(WORKSPACE_STORAGE, workspaceId)
+    else sessionStorage.removeItem(WORKSPACE_STORAGE)
+    sessionStorage.removeItem(THREAD_ID_STORAGE)
+    clearWorkflowSession()
+    setPage((current) => (current === 'run' ? 'runs' : current))
+    const revision = session.revision + 1
+    setSession({
+      revision,
+      requests: new AbortController(),
+      workspaceId,
+      confirmed: profile,
+      logoutFailed: false,
+    })
+    // Sign out locally without waiting for the network. A late failure must
+    // not update a subsequent account.
+    if (revoke) {
+      void revoke
+        .catch(() => false)
+        .then((revoked) => {
+          if (!revoked)
+            setSession((current) =>
+              current.revision === revision ? { ...current, logoutFailed: true } : current,
+            )
+        })
+    }
+  }
+
+  return (
+    <WorkspaceSession
+      key={session.revision}
+      {...props}
+      runtimeConfig={runtimeConfig}
+      page={page}
+      setPage={setPage}
+      session={session}
+      resetSession={resetSession}
+    />
   )
+}
+
+function WorkspaceSession(props: SessionProps): JSX.Element {
+  const { runtimeConfig, session, resetSession } = props
+  const [signedOut] = useState(() => sessionStorage.getItem(AUTH_SOURCE_STORAGE) === 'signed-out')
+  const [effectiveApiKey] = useState(() =>
+    signedOut
+      ? undefined
+      : sessionStorage.getItem(USER_KEY_STORAGE)?.trim() || runtimeConfig.apiKey,
+  )
+  const selection = useWorkspaceSelection(
+    runtimeConfig.apiBaseUrl,
+    effectiveApiKey,
+    session.workspaceId,
+    session.confirmed,
+    resetSession,
+  )
+
+  // Never start default-scope requests while restoring an explicit selection.
+  if (session.workspaceId && !selection.currentWorkspaceId) {
+    return (
+      <main className="authPage">
+        {selection.loading ? (
+          <p role="status">正在恢复工作空间…</p>
+        ) : (
+          <div className="authCard">
+            <p role="alert">无法恢复上次选择的工作空间，请检查空间权限或重新登录。</p>
+            <button type="button" onClick={() => resetSession(null)}>
+              返回默认工作空间
+            </button>
+          </div>
+        )}
+      </main>
+    )
+  }
+
+  return (
+    <WorkspaceApp
+      {...props}
+      selection={selection}
+      effectiveApiKey={effectiveApiKey}
+      signedOut={signedOut}
+    />
+  )
+}
+
+function WorkspaceApp({
+  chatClient,
+  agentClient,
+  runtimeConfig,
+  session,
+  page,
+  setPage,
+  resetSession,
+  selection,
+  effectiveApiKey,
+  signedOut,
+}: SessionProps & {
+  selection: WorkspaceSelection
+  effectiveApiKey?: string
+  signedOut: boolean
+}): JSX.Element {
+  const ragStatus = useRagRuntimeStatus(runtimeConfig.apiBaseUrl, runtimeConfig.ragEnabled)
   const [userApiKeyInput, setUserApiKeyInput] = useState(
     () => sessionStorage.getItem(USER_KEY_STORAGE) ?? '',
   )
-  // Auth page switching
   const [authPage, setAuthPage] = useState<'login' | 'register' | null>(null)
-  // Run replay: run_id opened from the console Trace panel
   const [replayRunId, setReplayRunId] = useState<string | null>(null)
-  // Workspace selection
-  const [activeWorkspaceId, setActiveWorkspaceId] = useState<string | null>(null)
-  // activeWorkspaceRole will be derived from workspace list in WorkspaceManagement
-  const effectiveApiKey = userApiKey.trim() || runtimeConfig.apiKey
-  // Auth client (recreated when apiKey changes)
-  const authClient = useMemo(
-    () => createAuthClient({ apiBaseUrl: runtimeConfig.apiBaseUrl }),
-    [runtimeConfig.apiBaseUrl],
+  const fetchImpl = useWorkspaceFetch(session.workspaceId, session.requests.signal)
+  const options = useMemo(
+    () => ({
+      apiBaseUrl: runtimeConfig.apiBaseUrl,
+      apiKey: effectiveApiKey,
+      fetchImpl,
+    }),
+    [effectiveApiKey, runtimeConfig.apiBaseUrl, fetchImpl],
   )
-  const platformClient = useMemo(
-    () =>
-      createPlatformClient({
-        apiBaseUrl: runtimeConfig.apiBaseUrl,
-        apiKey: effectiveApiKey,
-      }),
-    [effectiveApiKey, runtimeConfig.apiBaseUrl],
-  )
-  const configClient = useMemo(
-    () =>
-      createConfigClient({
-        apiBaseUrl: runtimeConfig.apiBaseUrl,
-        apiKey: effectiveApiKey,
-      }),
-    [effectiveApiKey, runtimeConfig.apiBaseUrl],
-  )
-  const knowledgeClient = useMemo(
-    () =>
-      createKnowledgeClient({
-        apiBaseUrl: runtimeConfig.apiBaseUrl,
-        apiKey: effectiveApiKey,
-      }),
-    [effectiveApiKey, runtimeConfig.apiBaseUrl],
-  )
-  const workflowClient = useMemo(
-    () =>
-      createWorkflowClient({
-        apiBaseUrl: runtimeConfig.apiBaseUrl,
-        apiKey: effectiveApiKey,
-      }),
-    [effectiveApiKey, runtimeConfig.apiBaseUrl],
-  )
-  const workflowBuilderClient = useMemo(
-    () =>
-      createWorkflowBuilderClient({
-        apiBaseUrl: runtimeConfig.apiBaseUrl,
-        apiKey: effectiveApiKey,
-      }),
-    [effectiveApiKey, runtimeConfig.apiBaseUrl],
-  )
-  const memoryClient = useMemo(
-    () =>
-      createMemoryClient({
-        apiBaseUrl: runtimeConfig.apiBaseUrl,
-        apiKey: effectiveApiKey,
-      }),
-    [effectiveApiKey, runtimeConfig.apiBaseUrl],
-  )
-  const canvasClient = useMemo(
-    () =>
-      createCanvasClient({
-        apiKey: effectiveApiKey ?? undefined,
-      }),
-    [effectiveApiKey],
-  )
-
-  const multiAgentClient = useMemo(
-    () =>
-      createMultiAgentClient({
-        apiBaseUrl: runtimeConfig.apiBaseUrl,
-        apiKey: effectiveApiKey,
-      }),
-    [effectiveApiKey, runtimeConfig.apiBaseUrl],
-  )
+  const authClient = useMemo(() => createAuthClient(options), [options])
+  const platformClient = useMemo(() => createPlatformClient(options), [options])
+  const configClient = useMemo(() => createConfigClient(options), [options])
+  const knowledgeClient = useMemo(() => createKnowledgeClient(options), [options])
+  const workflowClient = useMemo(() => createWorkflowClient(options), [options])
+  const workflowBuilderClient = useMemo(() => createWorkflowBuilderClient(options), [options])
+  const memoryClient = useMemo(() => createMemoryClient(options), [options])
+  const canvasClient = useMemo(() => createCanvasClient(options), [options])
+  const multiAgentClient = useMemo(() => createMultiAgentClient(options), [options])
   const [modelCount, setModelCount] = useState<number | null>(null)
   const [modelName, setModelName] = useState<string | null>(null)
   useEffect(() => {
@@ -673,22 +752,8 @@ function App({ chatClient, agentClient }: AppProps): JSX.Element {
       cancelled = true
     }
   }, [effectiveApiKey, platformClient])
-  const defaultChatClient = useMemo(
-    () =>
-      createChatClient({
-        apiBaseUrl: runtimeConfig.apiBaseUrl,
-        apiKey: effectiveApiKey,
-      }),
-    [effectiveApiKey, runtimeConfig.apiBaseUrl],
-  )
-  const defaultAgentClient = useMemo(
-    () =>
-      createAgentClient({
-        apiBaseUrl: runtimeConfig.apiBaseUrl,
-        apiKey: effectiveApiKey,
-      }),
-    [effectiveApiKey, runtimeConfig.apiBaseUrl],
-  )
+  const defaultChatClient = useMemo(() => createChatClient(options), [options])
+  const defaultAgentClient = useMemo(() => createAgentClient(options), [options])
   const resolvedChatClient = chatClient ?? defaultChatClient
   const resolvedAgentClient = agentClient ?? defaultAgentClient
   const [mode, setMode] = useState<ConsoleMode>('chat')
@@ -722,6 +787,18 @@ function App({ chatClient, agentClient }: AppProps): JSX.Element {
   const activeRequest = useRef<ActiveRequest | null>(null)
   const historyRestoreController = useRef<AbortController | null>(null)
   const historyRestoreStartedFor = useRef<string | null>(null)
+
+  useLayoutEffect(
+    () => () => {
+      const request = activeRequest.current
+      if (request) {
+        request.stopped = true
+        request.controller.abort()
+        activeRequest.current = null
+      }
+    },
+    [],
+  )
 
   useEffect(() => {
     if (!effectiveApiKey) {
@@ -1241,33 +1318,41 @@ function App({ chatClient, agentClient }: AppProps): JSX.Element {
     )
   }
 
+  const changeUserKey = (apiKey: string, source: 'manual' | 'login' = 'manual'): void => {
+    if (apiKey) sessionStorage.setItem(USER_KEY_STORAGE, apiKey)
+    else sessionStorage.removeItem(USER_KEY_STORAGE)
+    sessionStorage.setItem(AUTH_SOURCE_STORAGE, source)
+    resetSession(null)
+  }
+
+  const logout = (): void => {
+    // Only revoke credentials issued through this tab's login/registration.
+    // This standalone request must outlive the workspace it closes.
+    const fromLogin = sessionStorage.getItem(AUTH_SOURCE_STORAGE) === 'login'
+    let revoke: Promise<boolean> | undefined
+    if (
+      fromLogin &&
+      effectiveApiKey &&
+      sessionStorage.getItem(USER_KEY_STORAGE) === effectiveApiKey
+    ) {
+      revoke = selection.canSwitch
+        ? createAuthClient({ apiBaseUrl: runtimeConfig.apiBaseUrl }).logout(
+            effectiveApiKey,
+            session.workspaceId,
+          )
+        : Promise.resolve(false)
+    }
+    sessionStorage.removeItem(USER_KEY_STORAGE)
+    sessionStorage.setItem(AUTH_SOURCE_STORAGE, 'signed-out')
+    setPage('dashboard')
+    resetSession(null, revoke)
+  }
+
   const applyUserApiKey = (event: FormEvent<HTMLFormElement>): void => {
     event.preventDefault()
     const normalized = userApiKeyInput.trim()
-    setUserApiKey(normalized)
-    if (normalized) {
-      sessionStorage.setItem(USER_KEY_STORAGE, normalized)
-      setAnnouncement('用户 Key 已保存，本次请求将使用该 Key。')
-    } else {
-      sessionStorage.removeItem(USER_KEY_STORAGE)
-      setAnnouncement('已清除用户 Key，将使用开发环境默认凭据（如有）。')
-    }
-  }
-
-  const handleLogin = (apiKey: string) => {
-    sessionStorage.setItem(USER_KEY_STORAGE, apiKey)
-    setUserApiKey(apiKey)
-    setUserApiKeyInput(apiKey)
-    setAuthPage(null)
-    setAnnouncement('登录成功。')
-  }
-
-  const handleRegister = (apiKey: string) => {
-    sessionStorage.setItem(USER_KEY_STORAGE, apiKey)
-    setUserApiKey(apiKey)
-    setUserApiKeyInput(apiKey)
-    setAuthPage(null)
-    setAnnouncement('注册成功，已自动登录。')
+    if (signedOut && !normalized) return
+    if (normalized !== effectiveApiKey) changeUserKey(normalized)
   }
 
   // ── Auth page rendering ──────────────────────────────────────────
@@ -1277,7 +1362,7 @@ function App({ chatClient, agentClient }: AppProps): JSX.Element {
     return (
       <LoginPage
         client={authClient}
-        onLogin={handleLogin}
+        onLogin={(apiKey) => changeUserKey(apiKey, 'login')}
         onSwitchToRegister={() => setAuthPage('register')}
       />
     )
@@ -1286,7 +1371,7 @@ function App({ chatClient, agentClient }: AppProps): JSX.Element {
     return (
       <RegisterPage
         client={authClient}
-        onRegister={handleRegister}
+        onRegister={(apiKey) => changeUserKey(apiKey, 'login')}
         onSwitchToLogin={() => setAuthPage('login')}
       />
     )
@@ -1344,15 +1429,7 @@ function App({ chatClient, agentClient }: AppProps): JSX.Element {
             </div>
           </div>
           <nav className="platformNav" aria-label="主导航">
-            <WorkspaceSwitcher
-              client={authClient}
-              apiKey={effectiveApiKey ?? ''}
-              currentWorkspaceId={activeWorkspaceId}
-              onWorkspaceChange={(id) => {
-                setActiveWorkspaceId(id)
-                // TODO(Sprint A5): set X-Workspace-Id header for API calls
-              }}
-            />
+            <WorkspaceSwitcher {...selection} />
             <span className="navSectionLabel">PAGES</span>
             {navigation.map((item) => (
               <button
@@ -1398,18 +1475,13 @@ function App({ chatClient, agentClient }: AppProps): JSX.Element {
                 <button
                   type="button"
                   className="secondaryButton"
-                  onClick={() => {
-                    setUserApiKeyInput('')
-                    setUserApiKey('')
-                    sessionStorage.removeItem(USER_KEY_STORAGE)
-                    setAnnouncement('已清除用户 Key。')
-                  }}
+                  onClick={() => (signedOut ? setUserApiKeyInput('') : changeUserKey(''))}
                 >
                   清除
                 </button>
               </div>
               <span className="keyEntryStatus">
-                {userApiKey ? '已配置用户 Key' : '未配置用户 Key'}
+                {effectiveApiKey ? '已配置用户 Key' : '未配置用户 Key'}
               </span>
             </form>
             <button type="button" className="newSessionButton" onClick={handleNewSession}>
@@ -1469,12 +1541,8 @@ function App({ chatClient, agentClient }: AppProps): JSX.Element {
             <button
               type="button"
               className="secondaryButton"
-              onClick={() => {
-                sessionStorage.removeItem(USER_KEY_STORAGE)
-                setUserApiKey('')
-                setUserApiKeyInput('')
-                setAnnouncement('已退出登录。')
-              }}
+              onClick={logout}
+              disabled={!effectiveApiKey || selection.loading}
               style={{ marginTop: 8, width: '100%' }}
             >
               退出登录
@@ -1482,7 +1550,18 @@ function App({ chatClient, agentClient }: AppProps): JSX.Element {
             <span className="sidebarVersion">FastAPI · Ollama · React</span>
           </div>
         </aside>
-        <div className="platformContent">{content}</div>
+        <div className="platformContent">
+          {session.logoutFailed && (
+            <p role="alert" className="authError">
+              已在本机退出，服务端凭证撤销失败。请重新登录后在工作空间中撤销该 Key。
+            </p>
+          )}
+          {signedOut && page !== 'dashboard' ? (
+            <p>已退出登录，请重新登录或填写用户 API Key。</p>
+          ) : (
+            content
+          )}
+        </div>
       </main>
     )
   }
@@ -1597,10 +1676,7 @@ function App({ chatClient, agentClient }: AppProps): JSX.Element {
       <WorkspaceManagement
         client={authClient}
         apiKey={effectiveApiKey ?? ''}
-        currentWorkspaceId={activeWorkspaceId}
-        onWorkspaceChange={(id) => {
-          setActiveWorkspaceId(id)
-        }}
+        selection={selection}
       />,
     )
   }
