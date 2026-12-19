@@ -71,6 +71,10 @@ describe('ModelCatalog', () => {
 })
 
 const createConfigClient = (overrides: Partial<ConfigClient> = {}): ConfigClient => ({
+  getDefaultPromptCases: vi.fn<ConfigClient['getDefaultPromptCases']>(),
+  comparePrompts: vi.fn<ConfigClient['comparePrompts']>(),
+  listPromptComparisons: vi.fn<ConfigClient['listPromptComparisons']>(),
+  getPromptComparison: vi.fn<ConfigClient['getPromptComparison']>(),
   listPrompts: vi.fn(async () => [
     {
       name: 'custom_prompt',

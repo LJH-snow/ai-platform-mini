@@ -1,3 +1,12 @@
+import {
+  type ComparisonRequest,
+  comparisonDetail,
+  comparisonHistory,
+  parsePromptCases,
+} from './prompt-comparison.ts'
+
+const COMPARISONS = '/api/v1/benchmarks/prompt-comparisons'
+
 // ── Types (mirror the backend OpenAPI contracts) ───────────────────────────
 
 export type PromptVersionSummary = {
@@ -427,6 +436,19 @@ export const createConfigClient = (options: ConfigClientOptions = {}) => {
   }
 
   return {
+    getDefaultPromptCases: () =>
+      request('GET', `${COMPARISONS}/default-cases`, null, parsePromptCases),
+    comparePrompts: (body: ComparisonRequest) =>
+      request('POST', COMPARISONS, body, comparisonDetail),
+    listPromptComparisons: (promptName: string) =>
+      request(
+        'GET',
+        `${COMPARISONS}?prompt_name=${encodeURIComponent(promptName)}`,
+        null,
+        comparisonHistory,
+      ),
+    getPromptComparison: (id: number) =>
+      request('GET', `${COMPARISONS}/${id}`, null, comparisonDetail),
     listPrompts: () => request('GET', '/api/v1/prompts', null, normalizePromptSummary),
     getPromptVersions: (name: string) =>
       request('GET', `/api/v1/prompts/${encodeURIComponent(name)}/versions`, null, (payload) =>
