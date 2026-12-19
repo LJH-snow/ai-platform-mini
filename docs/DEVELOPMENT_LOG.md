@@ -1212,6 +1212,9 @@ service 在版本查询里补 global fallback、API 把无 active 的名字也�
 - 以临时 PostgreSQL 16、pgvector 和模拟模型启动 `uvicorn app.main:app --reload`，
   健康与就绪检查均返回 200。用同一凭证并发选择两个工作空间共 16 次，
   另验证了会话、记忆、文档、Agent 来源、用量、计费和退出撤销。
+- 远端首次检查发现 SQLAlchemy 2.1 与本地 2.0 对多列查询的泛型标注不同。
+  文档摘要查询改为标注公共的 `Select` 类型，保留原查询及空间过滤条件。
+  SQLAlchemy 2.0.51 / mypy 2.3.1 和 2.1.10 / mypy 2.5.0 两组类型检查均通过。
 
 #### Sprint M19 学习总结
 

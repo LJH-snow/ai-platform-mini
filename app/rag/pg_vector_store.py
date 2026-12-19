@@ -323,7 +323,9 @@ class PgVectorStore:
     @staticmethod
     def _document_summary_statement(
         *, owner_hash: str, document_id: str | None = None
-    ) -> Select[tuple[object, ...]]:
+    ) -> Select:
+        # SQLAlchemy 2.0 wraps the columns in a tuple, while 2.1 uses
+        # variadic parameters. Both expose the same Select API here.
         chunk_count = func.count(RagDocumentChunk.id).label("chunk_count")
         text_characters = func.coalesce(
             func.sum(func.length(RagDocumentChunk.content)), 0
