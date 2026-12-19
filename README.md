@@ -58,7 +58,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
   计费计划、审计日志；RAG 文档按租户隔离；Prompt、原始 Tool payload、Provider
   响应和敏感信息不公开。
 - 公开认证端点按 IP 限流（默认 20 次/分钟，可通过环境变量调整或关闭）。
-- **工程质量**：后端 98 个测试文件、1163 个测试用例（默认 1116 通过、47 个
+- **工程质量**：后端 100 个测试文件、1181 个测试用例（默认 1131 通过、50 个
   PostgreSQL 集成用例按需启用）+ 前端 Vitest/Playwright/a11y 门禁、真实浏览器
   验证、失败/超时/断连回归、多 Python 版本 CI 和 Code Review 记录。
 
@@ -246,8 +246,9 @@ trace + metrics"]
   `GET /api/v1/auth/me`；密码使用标准库 `hashlib.scrypt` 加盐哈希（
   `hmac.compare_digest` 抗计时攻击），登录返回绑定的 API Key；存储由
   `AUTH_STORAGE=memory|postgres` 控制
-- **工作空间**：Workspace CRUD 与成员管理（owner/member 角色），API Key
-  绑定 workspace；跨 workspace 访问统一 404/400（IDOR 保守策略）
+- **工作空间**支持在侧栏或管理页切换。服务端按请求校验成员身份与角色，
+  成功后页面重新加载该空间的数据，清除原空间的编辑内容、聊天和 PDF 任务引用。
+  同一凭证可以在多个标签页中独立选择空间。详见[工作空间切换](#工作空间切换)。
 - **配额**：日/月 Token 配额（key 或 workspace 共享维度），预占 + 续租 +
   结算生命周期，并发安全（PostgreSQL advisory lock），断连释放
 - **Billing**：内置 free/pro/enterprise 计划种子，订阅继承链
@@ -459,7 +460,9 @@ GitHub Actions（`.github/workflows/ci.yml`）4 个 job：
 | ------ | ---- | ----------- |
 | POST | `/api/v1/auth/register` | 注册（创建 workspace + 绑定 API Key） |
 | POST | `/api/v1/auth/login` | 登录（返回绑定 API Key） |
-| GET | `/api/v1/auth/me` | 当前身份与工作空间列表 |
+| GET | `/api/v1/auth/me` | 当前身份、工作空间列表、`active_workspace_id` 和 `can_switch_workspace` |
+| POST | `/api/v1/auth/logout` | 撤销当前用户凭证 |
+| GET / POST | `/api/v1/auth/keys` | 列出可管理的 Key 或为当前空间创建固定 Key |
 | POST | `/api/v1/workspaces` | 创建 workspace |
 | GET | `/api/v1/workspaces` | 列出工作空间 |
 | PUT | `/api/v1/workspaces/{workspace_id}` | 重命名工作空间（owner/admin） |
@@ -467,6 +470,36 @@ GitHub Actions（`.github/workflows/ci.yml`）4 个 job：
 | GET | `/api/v1/workspaces/{workspace_id}/members` | 列出成员 |
 | PUT | `/api/v1/workspaces/{workspace_id}/members/{user_id}` | 更新成员角色 |
 | DELETE | `/api/v1/workspaces/{workspace_id}/members/{user_id}` | 移除成员 |
+
+### 工作空间切换
+
+在网页注册或登录后，从左侧「切换工作区」选择目标，也可以在「工作空间」页新建或
+选择空间。前端先请求 `GET /api/v1/auth/me` 核对身份和目标 ID。验证失败时保留原空间，
+刷新时会重新验证当前标签页保存的选择。若已失去访问权限，可以手动返回默认空间。
+切换成功会清空未保存的草稿并停止等待旧请求，已经提交到服务端的操作可能继续完成。
+
+直接调用 API 时，在每个目标请求中附带一个 `X-Workspace-Id` 请求头，值取自
+`/api/v1/auth/me` 返回的 `workspaces[].id`。省略时使用凭证绑定的空间，路径中
+指定了工作空间的管理接口以路径为准。路径与请求头冲突、无成员身份或违反凭证
+范围时返回 403，空值、重复头或非标准 UUID 返回 422。工作空间内的 `viewer`
+仅可读取业务数据。成员管理和改名需要 `owner` 或 `admin`。
+
+| 凭证 | 可以访问的空间 |
+| --- | --- |
+| M19 起注册或登录签发的凭证 | 本人仍是成员的空间，每次请求重新校验 |
+| 手动创建的个人 Key、升级前已绑定的 Key | 仅绑定空间。如需切换，请重新登录 |
+| 未绑定空间的旧 Key | 保留按 Key 隔离的访问方式，不能指定其他空间 |
+
+`GET /api/v1/usage` 统计当前 Key 在所选空间的用量，仪表盘、导出和计费按空间汇总。
+限额仍遵循 `QUOTA_SCOPE`，默认 `key` 维度跨空间累计，`workspace` 维度按空间共享。
+退出登录会清掉当前标签页的选择。对于从本页面登录或注册取得的凭证，页面也会请求
+服务端撤销，手动输入和环境提供的 Key 不会自动撤销。
+
+**PostgreSQL 升级注意事项**
+
+应用启动时自动为 `api_keys` 添加默认关闭的 `can_switch_workspace`，并把
+`daily_usage` 唯一索引更新为按 Key、日期、模型和工作空间区分。旧记录保留原归属。
+旧版用量写入语句与新索引不兼容，升级时应先停止旧版写入，再启动新版并确认迁移完成。
 
 ### Agent 配置 / Prompt / 工具 / Benchmark
 
@@ -537,7 +570,7 @@ GitHub Actions（`.github/workflows/ci.yml`）4 个 job：
 
 | Method | Path | Description |
 | ------ | ---- | ----------- |
-| GET | `/api/v1/usage` | Token 用量统计 |
+| GET | `/api/v1/usage` | 当前 Key 在当前空间的 Token 用量 |
 | GET | `/api/v1/usage/dashboard` | 按日趋势 + 模型/Key 排行（`days=1..90`） |
 | GET | `/api/v1/usage/export` | 用量导出（`format` 支持 csv/json，默认 csv） |
 | GET | `/api/v1/billing` | 当前计划 + 月度用量 + 资源计数（legacy: plan=null） |
@@ -882,7 +915,7 @@ frontend/
 
 scripts/             # ingest / evaluate_rag / demo / 回填脚本
 docs/                # 路线图、设计文档、开发日志
-tests/               # 后端测试（98 个文件、1163 个用例）
+tests/               # 后端测试（100 个文件、1181 个用例）
 ```
 
 ## 设计原则
@@ -1016,3 +1049,6 @@ Sprint 1–M2 的逐条交付、学习总结与 Code Review 沉淀见
     版本时回退读取 global 版本，`GET /api/v1/prompts` 把“存在可见版本但无
     active 模板”的名字也以 `active_version = null` 一并返回；新增 5 个 API
     测试覆盖 active / 无 active / 空 workspace / 多版本 / global fallback
+26. **Sprint M19 工作空间切换**引入请求级空间选择。侧栏、管理页和业务请求共享
+    经服务端确认的空间，切换后重置会话和编辑状态。Agent 检索、工具开关、
+    多 Agent 画布和用量统计均按选定空间隔离。
