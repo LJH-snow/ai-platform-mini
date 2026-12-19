@@ -25,6 +25,7 @@ from app.agents import (
 )
 from app.agents.runtime import AGENT_QUOTA_FAILURE
 from app.auth.models import APIKey
+from app.auth.tenant import resolve_tenant_scope
 from app.core.context import RequestContext
 from app.exceptions.base import (
     ProviderError,
@@ -54,7 +55,7 @@ from app.runs.protocols import AgentEventObserver, RunTraceRecorderFactory
 from app.schemas.agent import AgentRunRequest
 from app.schemas.chat import ChatMessage, ChatRequest, ChatResponse
 from app.services.chat_service import ChatService
-from app.tools import CalculatorTool, Tool, ToolExecutor, ToolRegistry
+from app.tools import CalculatorTool, ToolExecutor, ToolRegistry
 from app.usage.collector import UsageCollector
 
 logger = logging.getLogger(__name__)
@@ -506,8 +507,10 @@ class AgentService:
         run_executor = self._tool_executor
         base_prompt: str | None = None
         agent_def: AgentRecord | None = None
+        identity = context.identity
+        workspace_id = identity.workspace_id if identity else None
+        bound_tools: list[str] = []
         if request.agent_id and self._agent_definition_service:
-            workspace_id = context.identity.workspace_id if context.identity else None
             if workspace_id is None:
                 # Conservative tenant boundary: a key without a workspace
                 # scope must not resolve any workspace's agent definition.
@@ -538,25 +541,24 @@ class AgentService:
             bound_tools = await self._agent_definition_service.get_agent_tools(
                 agent_def.id
             )
-            if bound_tools:
-                # Workspace-disablement takes effect immediately: a tool
-                # turned off in Tool Center is removed from every bound
-                # agent's run-time whitelist, not just future bindings.
-                available: dict[str, Tool] = {}
-                for tool in self._tool_registry.list_tools():
-                    if tool.name not in bound_tools:
-                        continue
-                    if await self._agent_definition_service.is_tool_enabled(
-                        workspace_id, tool.name
-                    ):
-                        available[tool.name] = tool
-                run_registry = ToolRegistry(available.values())
-                run_executor = ToolExecutor(
-                    run_registry, granted_permissions=self._granted_permissions
-                )
             base_prompt = await self._render_agent_base_prompt(
                 agent_def, request, workspace_id=workspace_id
             )
+
+        if workspace_id is not None and self._agent_definition_service is not None:
+            disabled = await self._agent_definition_service.disabled_tool_names(
+                workspace_id
+            )
+            if bound_tools or disabled:
+                run_registry = ToolRegistry(
+                    tool
+                    for tool in self._tool_registry.list_tools()
+                    if tool.name not in disabled
+                    and (not bound_tools or tool.name in bound_tools)
+                )
+                run_executor = ToolExecutor(
+                    run_registry, granted_permissions=self._granted_permissions
+                )
 
         if request.preset == "rag" and run_registry.get("knowledge_search") is None:
             raise RAGUnavailableError(
@@ -587,8 +589,10 @@ class AgentService:
             messages=[AgentMessage(role="user", content=request.message)],
         )
         reserved_prompt_tokens = model.estimate_prompt_tokens_for_state(initial_state)
-        identity = context.identity
-        workspace_id = identity.workspace_id if identity else None
+        # Match document ingestion's scope while retaining the actual key for quota.
+        owner_key_hash = (
+            resolve_tenant_scope(identity) if identity is not None else api_key.key
+        )
         reservation = await self._quota_service.reserve(
             api_key.key,
             max_tokens=request.token_budget,
@@ -642,41 +646,28 @@ class AgentService:
 
         async with ReservationLifecycle(reservation, self._quota_service) as lifecycle:
             try:
-                runtime_kwargs: dict[str, object] = {}
+                runtime_kwargs: dict[str, object] = {
+                    "tool_context_metadata": {"owner_key_hash": owner_key_hash}
+                }
                 if streaming:
                     runtime_kwargs["stream_answer"] = True
                 runtime_run = cast(
                     Callable[..., Awaitable[AgentRunResult]], runtime.run
                 )
                 if cancel_event is not None:
-                    result = await lifecycle.run(
-                        runtime_run(
-                            request.message,
-                            max_steps=run_max_steps,
-                            timeout=request.timeout_seconds,
-                            token_budget=request.token_budget,
-                            request_id=context.request_id,
-                            model=model.actual_model,
-                            cancel_event=cancel_event,
-                            tool_context_metadata={"owner_key_hash": api_key.key},
-                            **runtime_kwargs,
-                        ),
-                        return_quota_failure_result=True,
-                    )
-                else:
-                    result = await lifecycle.run(
-                        runtime_run(
-                            request.message,
-                            max_steps=run_max_steps,
-                            timeout=request.timeout_seconds,
-                            token_budget=request.token_budget,
-                            request_id=context.request_id,
-                            model=model.actual_model,
-                            tool_context_metadata={"owner_key_hash": api_key.key},
-                            **runtime_kwargs,
-                        ),
-                        return_quota_failure_result=True,
-                    )
+                    runtime_kwargs["cancel_event"] = cancel_event
+                result = await lifecycle.run(
+                    runtime_run(
+                        request.message,
+                        max_steps=run_max_steps,
+                        timeout=request.timeout_seconds,
+                        token_budget=request.token_budget,
+                        request_id=context.request_id,
+                        model=model.actual_model,
+                        **runtime_kwargs,
+                    ),
+                    return_quota_failure_result=True,
+                )
             except QuotaExceededError:
                 if model.has_model_call:
                     elapsed_ms = (time.monotonic() - started) * 1000

@@ -322,6 +322,21 @@ class AgentDefinitionService:
         # Registry-only tool without a seeded record: default to enabled.
         return True
 
+    async def _tool_states(
+        self, workspace_id: str | None
+    ) -> tuple[list[ToolRecord], dict[str, bool]]:
+        records = await self._repo.list_tools()
+        states = {record.name: record.enabled_by_default for record in records}
+        if workspace_id is not None:
+            for override in await self._repo.list_workspace_tools(workspace_id):
+                states[override.tool_name] = override.enabled
+        return records, states
+
+    async def disabled_tool_names(self, workspace_id: str) -> set[str]:
+        """Resolve runtime exclusions in one batch, including unseeded tools."""
+        _, states = await self._tool_states(workspace_id)
+        return {name for name, enabled in states.items() if not enabled}
+
     async def list_tools_with_state(
         self, workspace_id: str | None
     ) -> list[dict[str, object]]:
@@ -333,13 +348,7 @@ class AgentDefinitionService:
         the per-tool effective state is O(1) lookups instead of per-tool
         repository round trips.
         """
-        records = await self._repo.list_tools()
-        overrides: dict[str, bool] = {}
-        if workspace_id is not None:
-            overrides = {
-                override.tool_name: override.enabled
-                for override in await self._repo.list_workspace_tools(workspace_id)
-            }
+        records, states = await self._tool_states(workspace_id)
         if not records:
             # Seed failed or the DB is empty: fall back to the in-code
             # runtime registry so the tool surface is never empty.  The
@@ -352,16 +361,12 @@ class AgentDefinitionService:
                     "parameters_schema": dict(tool.input_schema),
                     "owner": "builtin",
                     "enabled_by_default": True,
-                    "enabled": True,
+                    "enabled": states.get(tool.name, True),
                 }
                 for tool in self._tool_registry.list_tools()
             ]
-        defaults = {record.name: record.enabled_by_default for record in records}
         result: list[dict[str, object]] = []
         for record in records:
-            enabled = overrides.get(record.name)
-            if enabled is None:
-                enabled = defaults.get(record.name, True)
             result.append(
                 {
                     "name": record.name,
@@ -369,7 +374,7 @@ class AgentDefinitionService:
                     "parameters_schema": record.parameters_schema,
                     "owner": record.owner,
                     "enabled_by_default": record.enabled_by_default,
-                    "enabled": enabled,
+                    "enabled": states[record.name],
                 }
             )
         return result

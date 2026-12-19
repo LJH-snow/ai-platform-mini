@@ -834,6 +834,64 @@ async def test_agent_service_rejects_rag_preset_without_knowledge_search_tool() 
         await service.run(request, context=context, api_key=api_key)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [False, True])
+async def test_knowledge_search_follows_workspace_for_same_api_key(
+    streaming: bool,
+) -> None:
+    from app.auth.identity import IdentityContext
+    from app.rag.service import PreparedRAGRequest, RAGReference, RAGService
+    from app.schemas.chat import ChatRequest
+    from app.tools.knowledge_search import KnowledgeSearchTool
+
+    class WorkspaceKnowledge:
+        async def prepare(
+            self, request: ChatRequest, *, owner_key_hash: str
+        ) -> PreparedRAGRequest:
+            document = {
+                hash_api_key("workspace-a"): "document-a",
+                hash_api_key("workspace-b"): "document-b",
+                _TEST_OWNER: "legacy-document",
+            }[owner_key_hash]
+            return PreparedRAGRequest(
+                enhanced_request=request,
+                references=(RAGReference(document, "chunk", 0, "text", 0.1),),
+            )
+
+    search = KnowledgeSearchTool(cast(RAGService, WorkspaceKnowledge()))
+    quota = _FakeQuotaService()
+    service = AgentService(
+        chat_service=_CountingStreamingChatService(),  # type: ignore[arg-type]
+        quota_service=quota,  # type: ignore[arg-type]
+        usage_collector=_FakeUsageCollector(),  # type: ignore[arg-type]
+        tool_registry=ToolRegistry([search]),
+    )
+    for workspace, expected in [
+        ("workspace-a", "document-a"),
+        ("workspace-b", "document-b"),
+        (None, "legacy-document"),
+    ]:
+        identity = IdentityContext(
+            user_id="user" if workspace else None,
+            workspace_id=workspace,
+            api_key_id="key-1",
+            api_key_hash=_TEST_OWNER,
+            role="member" if workspace else None,
+        )
+        outcome = await service.run(
+            AgentRunRequest(message="documents", model="test-model", preset="rag"),
+            context=RequestContext(request_id="req", identity=identity),
+            api_key=APIKey(key=_TEST_OWNER, name="test", workspace_id=workspace),
+            streaming=streaming,
+            cancel_event=asyncio.Event() if streaming else None,
+        )
+        calls = _to_response(outcome).steps[0].tool_calls
+        assert calls and calls[0].rag is not None
+        assert [ref.document_id for ref in calls[0].rag.references] == [expected]
+        assert quota.reserved[-1]["api_key_hash"] == _TEST_OWNER
+        assert quota.reserved[-1]["workspace_id"] == workspace
+
+
 class _FakeChatService:
     default_model = "test-model"
 

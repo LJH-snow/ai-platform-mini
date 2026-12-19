@@ -108,7 +108,9 @@ class InMemoryAgentDefinitionRepository:
         self, workspace_id: str, tool_name: str, enabled: bool
     ) -> WorkspaceToolRecord:
         self._workspace_tools = [
-            t for t in self._workspace_tools if t.tool_name != tool_name
+            t
+            for t in self._workspace_tools
+            if t.workspace_id != workspace_id or t.tool_name != tool_name
         ]
         record = WorkspaceToolRecord(
             workspace_id=workspace_id, tool_name=tool_name, enabled=enabled

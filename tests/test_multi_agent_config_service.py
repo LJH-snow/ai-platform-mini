@@ -1,15 +1,19 @@
 """Integration tests for multi-agent canvas config CRUD via API.
 
-Requires INTEGRATION_TEST=1 with a running PostgreSQL instance.
+Requires INTEGRATION_TEST=1 and Docker for an isolated PostgreSQL instance.
 """
 
 from __future__ import annotations
 
 import os
+from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
 
+from app.auth.dependencies import provide_api_key_service
+from app.core.container import clear_container_cache
+from app.core.settings import get_settings
 from app.main import app
 
 pytestmark = pytest.mark.skipif(
@@ -17,7 +21,31 @@ pytestmark = pytest.mark.skipif(
     reason="Set INTEGRATION_TEST=1 to run config API integration tests",
 )
 
-client = TestClient(app)
+
+@pytest.fixture(scope="module")
+def client() -> Iterator[TestClient]:
+    from testcontainers.community.postgres import PostgresContainer
+
+    with (
+        PostgresContainer("postgres:16-alpine") as pg,
+        pytest.MonkeyPatch.context() as env,
+    ):
+        env.setenv(
+            "DATABASE_URL", pg.get_connection_url().replace("psycopg2", "asyncpg")
+        )
+        env.setenv("AUTH_STORAGE", "postgres")
+        env.setenv("LLM_PROVIDER", "mock")
+        env.setenv("INITIAL_API_KEY", "")
+        env.setenv("ADMIN_API_KEYS", "")
+        clear_container_cache()
+        get_settings.cache_clear()
+        try:
+            with TestClient(app) as http:
+                yield http
+        finally:
+            get_settings.cache_clear()
+
+
 _AUTH_HEADERS = {"Authorization": "Bearer sk-test-integration"}
 
 _SAMPLE_DAG = {
@@ -29,7 +57,7 @@ _SAMPLE_DAG = {
 }
 
 
-def test_create_config() -> None:
+def test_create_config(client: TestClient) -> None:
     resp = client.post(
         "/api/v1/multi-agent/configs",
         json={
@@ -47,7 +75,7 @@ def test_create_config() -> None:
     assert len(data["dag"]["nodes"]) == 2
 
 
-def test_list_configs() -> None:
+def test_list_configs(client: TestClient) -> None:
     client.post(
         "/api/v1/multi-agent/configs",
         json={"name": "List Test", "dag": _SAMPLE_DAG},
@@ -58,7 +86,7 @@ def test_list_configs() -> None:
     assert isinstance(resp.json(), list)
 
 
-def test_get_config() -> None:
+def test_get_config(client: TestClient) -> None:
     created = client.post(
         "/api/v1/multi-agent/configs",
         json={"name": "Get Test", "dag": _SAMPLE_DAG},
@@ -70,7 +98,7 @@ def test_get_config() -> None:
     assert resp.json()["id"] == config_id
 
 
-def test_update_config() -> None:
+def test_update_config(client: TestClient) -> None:
     created = client.post(
         "/api/v1/multi-agent/configs",
         json={"name": "Update Test", "dag": _SAMPLE_DAG},
@@ -87,7 +115,7 @@ def test_update_config() -> None:
     assert resp.json()["version"] == 2
 
 
-def test_delete_config() -> None:
+def test_delete_config(client: TestClient) -> None:
     created = client.post(
         "/api/v1/multi-agent/configs",
         json={"name": "Delete Test", "dag": _SAMPLE_DAG},
@@ -104,7 +132,7 @@ def test_delete_config() -> None:
     assert get_resp.status_code == 404
 
 
-def test_export_import_config() -> None:
+def test_export_import_config(client: TestClient) -> None:
     created = client.post(
         "/api/v1/multi-agent/configs",
         json={"name": "Export Test", "dag": _SAMPLE_DAG},
@@ -126,3 +154,37 @@ def test_export_import_config() -> None:
     )
     assert import_resp.status_code == 201
     assert import_resp.json()["name"] == "Imported Config"
+
+
+def test_postgres_login_switches_canvas_without_rebinding_keys(
+    client: TestClient,
+) -> None:
+    app.dependency_overrides.pop(provide_api_key_service)
+    account = {"email": "canvas@test.com", "password": "secret123"}
+    registered = client.post(
+        "/api/v1/auth/register", json={**account, "display_name": "Tester"}
+    )
+    assert registered.status_code == 201
+    login = client.post("/api/v1/auth/login", json=account)
+    assert login.status_code == 200
+    auth = {"Authorization": f"Bearer {login.json()['api_key']}"}
+    second = client.post("/api/v1/workspaces", json={"name": "Other"}, headers=auth)
+    assert second.status_code == 201
+    target = {**auth, "X-Workspace-Id": second.json()["id"]}
+    path = "/api/v1/multi-agent/configs"
+    created = client.post(
+        path, json={"name": "Private", "dag": _SAMPLE_DAG}, headers=target
+    )
+    assert created.status_code == 201
+    item = f"{path}/{created.json()['id']}"
+    assert client.get(item, headers=auth).status_code == 404
+    assert client.get(path, headers=auth).json() == []
+    assert client.get(item, headers=target).status_code == 200
+    key = client.post("/api/v1/auth/keys", json={"name": "bot"}, headers=target)
+    assert key.status_code == 201
+    fixed = {"Authorization": f"Bearer {key.json()['raw_key']}"}
+    assert client.get(item, headers=fixed).status_code == 200
+    first = registered.json()["workspace"]["id"]
+    assert (
+        client.get(path, headers={**fixed, "X-Workspace-Id": first}).status_code == 403
+    )

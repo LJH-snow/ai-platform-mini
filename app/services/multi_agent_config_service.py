@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql import ColumnElement
 
@@ -138,9 +138,7 @@ class MultiAgentConfigService:
 
 
 def _owner_filter(owner_scope: str | None) -> ColumnElement[bool]:
+    """Unbound canvas configs are legacy data, never workspace defaults."""
     if owner_scope is None:
         return MultiAgentConfigTable.workspace_id.is_(None)
-    return or_(
-        MultiAgentConfigTable.workspace_id == owner_scope,
-        MultiAgentConfigTable.workspace_id.is_(None),
-    )
+    return MultiAgentConfigTable.workspace_id == owner_scope

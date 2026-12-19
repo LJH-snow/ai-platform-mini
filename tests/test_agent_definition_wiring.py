@@ -562,6 +562,36 @@ async def test_workspace_disabled_tool_removed_from_run_whitelist() -> None:
     assert "calculator" not in (chat.requests[-1].system_prompt or "")
 
 
+async def test_switching_workspaces_preserves_each_tool_override() -> None:
+    agent_svc = await _make_agent_svc()
+    await agent_svc.set_tool_enabled(_WS_ID, "calculator", False)
+    await agent_svc.set_tool_enabled(_OTHER_WS, "calculator", True)
+
+    assert not await agent_svc.is_tool_enabled(_WS_ID, "calculator")
+    assert await agent_svc.is_tool_enabled(_OTHER_WS, "calculator")
+    tools = await agent_svc.list_tools_with_state(_WS_ID)
+    assert {tool["name"]: tool["enabled"] for tool in tools}["calculator"] is False
+
+
+@pytest.mark.parametrize("use_definition", [False, True])
+async def test_workspace_disablement_applies_without_tool_bindings(
+    use_definition: bool,
+) -> None:
+    agent_svc = await _make_agent_svc()
+    await agent_svc.set_tool_enabled(_WS_ID, "knowledge_search", False)
+    service, _, _ = await _make_service(agent_svc=agent_svc)
+    key = _api_key()
+    request = AgentRunRequest(message="search", preset="rag")
+    await service.run(request, context=_context(_OTHER_WS), api_key=key)
+    if use_definition:
+        agent, _ = await agent_svc.create_agent(
+            workspace_id=_WS_ID, name="search", model="m", prompt_ref=""
+        )
+        request = request.model_copy(update={"agent_id": agent.id})
+    with pytest.raises(RAGUnavailableError):
+        await service.run(request, context=_context(_WS_ID), api_key=key)
+
+
 async def test_pinned_prompt_ref_renders_exact_version() -> None:
     """Agent prompt_ref 'name@version' pins the version against activation."""
     registry = PromptRegistryService(repository=InMemoryPromptRepository())

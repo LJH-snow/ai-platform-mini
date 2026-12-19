@@ -8,11 +8,15 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from sqlalchemy import create_engine, select
+from sqlalchemy.orm import Session
 
 from app.api.multi_agent import _provide_multi_agent_record_service
 from app.auth.hash import hash_api_key
+from app.db.models import Base, MultiAgentConfigTable
 from app.main import app
 from app.multi_agent.events import MultiAgentEvent, MultiAgentEventKind
+from app.services.multi_agent_config_service import _owner_filter
 from app.services.multi_agent_run_record_service import (
     MAX_MULTI_AGENT_EVENT_PAYLOAD_BYTES,
     MAX_MULTI_AGENT_EVENTS_PER_RUN,
@@ -24,6 +28,26 @@ from app.services.multi_agent_run_record_service import (
 
 client = TestClient(app)
 _AUTH_HEADERS = {"Authorization": "Bearer sk-test-integration"}
+
+
+def test_canvas_scope_excludes_unbound_configs_after_workspace_switch() -> None:
+    engine = create_engine("sqlite://")
+    Base.metadata.tables[MultiAgentConfigTable.__tablename__].create(engine)
+    with Session(engine) as session:
+        for workspace, name in [("a", "first"), ("b", "second"), (None, "legacy")]:
+            session.add(
+                MultiAgentConfigTable(
+                    workspace_id=workspace,
+                    name=name,
+                    dag_json={},
+                    orchestration_config={},
+                )
+            )
+        session.flush()
+        names = select(MultiAgentConfigTable.name)
+        assert session.scalars(names.where(_owner_filter("a"))).all() == ["first"]
+        assert session.scalars(names.where(_owner_filter("b"))).all() == ["second"]
+        assert session.scalars(names.where(_owner_filter(None))).all() == ["legacy"]
 
 
 def _row(
