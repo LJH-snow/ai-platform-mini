@@ -4,29 +4,25 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from functools import lru_cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from pydantic import BaseModel, Field
 
-from app.auth.dependencies import provide_api_key_service, require_api_key
+from app.auth.dependencies import provide_api_key_service, require_authenticated_key
 from app.auth.identity import IdentityContext
 from app.auth.models import APIKey
+from app.auth.providers import (
+    _clear_auth_service_caches as _clear_auth_service_caches,
+)
+from app.auth.providers import (
+    provide_user_service,
+    provide_workspace_service,
+)
 from app.auth.service import APIKeyService
 from app.auth.user_service import UserService
-from app.auth.users_repository import (
-    InMemoryUserRepository,
-    PostgresUserRepository,
-    UserRecord,
-    UserRepository,
-)
+from app.auth.users_repository import UserRecord
 from app.auth.workspace_service import WorkspaceService
-from app.auth.workspaces_repository import (
-    InMemoryWorkspaceRepository,
-    PostgresWorkspaceRepository,
-    WorkspaceRepository,
-)
 from app.core.context import RequestContext
 from app.core.settings import get_settings
 from app.exceptions.base import AuthenticationError
@@ -103,58 +99,10 @@ class RevokeUserAPIKeyResponse(BaseModel):
 
 
 class MeResponse(BaseModel):
+    active_workspace_id: str | None
+    can_switch_workspace: bool
     user: UserResponse
     workspaces: list[WorkspaceSummary]
-
-
-# ── Service providers ───────────────────────────────────────────────────────
-
-
-@lru_cache
-def _provide_user_repository() -> UserRepository:
-    settings = get_settings()
-    if settings.auth_storage == "postgres":
-        from app.db.session import create_async_session_factory
-
-        session_factory = create_async_session_factory()
-        return PostgresUserRepository(session_factory)
-    return InMemoryUserRepository()
-
-
-@lru_cache
-def _provide_workspace_repository() -> WorkspaceRepository:
-    settings = get_settings()
-    if settings.auth_storage == "postgres":
-        from app.db.session import create_async_session_factory
-
-        session_factory = create_async_session_factory()
-        return PostgresWorkspaceRepository(session_factory)
-    return InMemoryWorkspaceRepository()
-
-
-@lru_cache
-def provide_user_service() -> UserService:
-    return UserService(repository=_provide_user_repository())
-
-
-@lru_cache
-def provide_workspace_service() -> WorkspaceService:
-    from app.core.container import provide_audit_service, provide_entitlement_service
-
-    return WorkspaceService(
-        workspace_repo=_provide_workspace_repository(),
-        user_repo=_provide_user_repository(),
-        audit=provide_audit_service(),
-        entitlement=provide_entitlement_service(),
-    )
-
-
-# Helper to clear auth caches in container shutdown
-def _clear_auth_service_caches() -> None:
-    provide_user_service.cache_clear()
-    provide_workspace_service.cache_clear()
-    _provide_user_repository.cache_clear()
-    _provide_workspace_repository.cache_clear()
 
 
 def _user_to_response(user: UserRecord) -> UserResponse:
@@ -225,11 +173,12 @@ async def register(
         name=f"{user.display_name}'s Workspace",
     )
 
-    # 3. Issue a bound API key (A2 will also bind user_id/workspace_id)
+    # 3. Only registration and login issue switchable credentials.
     metadata, raw_key = await key_service.create_key(
         name=f"{user.email}-default",
         user_id=user.id,
         workspace_id=ws.id,
+        can_switch_workspace=True,
     )
 
     # 4. Set identity on request context
@@ -299,6 +248,7 @@ async def login(
         name=f"{user.email}-login",
         user_id=user.id,
         workspace_id=primary_ws_id,
+        can_switch_workspace=True,
     )
 
     logger.info("user_logged_in user_id=%s", user.id)
@@ -319,7 +269,7 @@ async def login(
 )
 async def logout(
     request: Request,
-    _api_key: Annotated[APIKey, Depends(require_api_key)],
+    _api_key: Annotated[APIKey, Depends(require_authenticated_key)],
     key_service: Annotated[APIKeyService, Depends(provide_api_key_service)],
 ) -> LogoutResponse:
     identity = _require_user_identity(request)
@@ -346,11 +296,11 @@ async def logout(
 )
 async def list_user_api_keys(
     request: Request,
-    _api_key: Annotated[APIKey, Depends(require_api_key)],
+    api_key: Annotated[APIKey, Depends(require_authenticated_key)],
     key_service: Annotated[APIKeyService, Depends(provide_api_key_service)],
 ) -> list[UserAPIKeyResponse]:
     user_id = _require_user_id(request)
-    keys = await key_service.list_keys_for_user(user_id)
+    keys = await key_service.list_keys_for_user(user_id, caller=api_key)
     return [
         UserAPIKeyResponse(
             key_hash_prefix=key.key_hash_prefix,
@@ -372,15 +322,14 @@ async def list_user_api_keys(
 async def create_user_api_key(
     body: CreateUserAPIKeyRequest,
     request: Request,
-    _api_key: Annotated[APIKey, Depends(require_api_key)],
+    api_key: Annotated[APIKey, Depends(require_authenticated_key)],
     key_service: Annotated[APIKeyService, Depends(provide_api_key_service)],
 ) -> CreateUserAPIKeyResponse:
-    identity = _require_user_identity(request)
     user_id = _require_user_id(request)
     metadata, raw_key = await key_service.create_key(
         name=body.name,
         user_id=user_id,
-        workspace_id=identity.workspace_id,
+        workspace_id=api_key.workspace_id,
     )
     return CreateUserAPIKeyResponse(
         key_hash_prefix=metadata.key_hash_prefix,
@@ -400,12 +349,12 @@ async def create_user_api_key(
 async def revoke_user_api_key(
     key_hash_prefix: str,
     request: Request,
-    _api_key: Annotated[APIKey, Depends(require_api_key)],
+    api_key: Annotated[APIKey, Depends(require_authenticated_key)],
     key_service: Annotated[APIKeyService, Depends(provide_api_key_service)],
 ) -> RevokeUserAPIKeyResponse:
     user_id = _require_user_id(request)
     target_hash = await key_service.find_hash_by_prefix_for_user(
-        key_hash_prefix, user_id
+        key_hash_prefix, user_id, caller=api_key
     )
     if target_hash is None:
         raise HTTPException(status_code=404, detail="API key not found")
@@ -425,7 +374,7 @@ async def revoke_user_api_key(
 )
 async def me(
     request: Request,
-    _api_key: Annotated[APIKey, Depends(require_api_key)],
+    api_key: Annotated[APIKey, Depends(require_authenticated_key)],
     user_service: Annotated[UserService, Depends(provide_user_service)],
     ws_service: Annotated[WorkspaceService, Depends(provide_workspace_service)],
 ) -> MeResponse:
@@ -443,10 +392,14 @@ async def me(
 
     user_ws = await ws_service.list_workspaces_for_user(user.id)
     workspaces = [
-        WorkspaceSummary(id=ws.id, name=ws.name, role=role) for ws, role in user_ws
+        WorkspaceSummary(id=ws.id, name=ws.name, role=role)
+        for ws, role in user_ws
+        if api_key.can_switch_workspace or ws.id == identity.workspace_id
     ]
 
     return MeResponse(
+        active_workspace_id=identity.workspace_id,
+        can_switch_workspace=api_key.can_switch_workspace,
         user=_user_to_response(user),
         workspaces=workspaces,
     )

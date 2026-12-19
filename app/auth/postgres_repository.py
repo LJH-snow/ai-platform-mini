@@ -64,6 +64,7 @@ class PostgresAPIKeyRepository:
                 status=record.status,
                 user_id=record.user_id,
                 workspace_id=record.workspace_id,
+                can_switch_workspace=record.can_switch_workspace,
             )
             session.add(row)
             await session.commit()
@@ -82,6 +83,7 @@ class PostgresAPIKeyRepository:
                     status=record.status,
                     user_id=record.user_id,
                     workspace_id=record.workspace_id,
+                    can_switch_workspace=record.can_switch_workspace,
                 )
                 .on_conflict_do_nothing(index_elements=[APIKeyTable.key_hash])
                 .returning(APIKeyTable.id)
@@ -123,6 +125,7 @@ def _row_to_record(row: APIKeyTable) -> APIKeyRecord:
         id=row.id,
         user_id=row.user_id,
         workspace_id=row.workspace_id,
+        can_switch_workspace=row.can_switch_workspace,
         created_at=row.created_at,
         last_used_at=row.last_used_at,
     )

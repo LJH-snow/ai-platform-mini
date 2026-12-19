@@ -8,18 +8,18 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Request
 from pydantic import BaseModel, Field
 
-from app.api.auth import (
+from app.auth.dependencies import require_api_key, require_authenticated_key
+from app.auth.identity import IdentityContext
+from app.auth.models import APIKey
+from app.auth.providers import (
     provide_user_service,
     provide_workspace_service,
 )
-from app.auth.dependencies import require_api_key
-from app.auth.identity import IdentityContext
-from app.auth.models import APIKey
 from app.auth.user_service import UserService
 from app.auth.workspace_service import WorkspaceService
 from app.auth.workspaces_repository import WorkspaceMemberRecord
 from app.core.context import RequestContext
-from app.exceptions.base import AuthenticationError
+from app.exceptions.base import AuthenticationError, AuthorizationError
 
 logger = logging.getLogger(__name__)
 
@@ -104,13 +104,17 @@ async def _resolve_member_email(
 async def create_workspace(
     body: CreateWorkspaceRequest,
     request: Request,
-    _api_key: Annotated[APIKey, Depends(require_api_key)],
+    _api_key: Annotated[APIKey, Depends(require_authenticated_key)],
     ws_service: Annotated[WorkspaceService, Depends(provide_workspace_service)],
 ) -> WorkspaceResponse:
     identity = _require_identity(request)
     if identity.user_id is None:  # type: ignore[unreachable]
         raise AuthenticationError("Not authenticated as a user.")
 
+    if not _api_key.can_switch_workspace:
+        raise AuthorizationError(
+            "A login credential is required to create a workspace."
+        )
     ws, role = await ws_service.create_workspace(
         user_id=identity.user_id,
         name=body.name,
@@ -169,6 +173,8 @@ async def list_workspaces(
     user_ws = await ws_service.list_workspaces_for_user(identity.user_id)
     result: list[WorkspaceListResponse] = []
     for ws, role in user_ws:
+        if not _api_key.can_switch_workspace and ws.id != identity.workspace_id:
+            continue
         members = await ws_service.list_members(ws.id, identity.user_id)
         result.append(
             WorkspaceListResponse(

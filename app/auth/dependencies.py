@@ -1,21 +1,22 @@
-import logging
+from dataclasses import replace
 from functools import lru_cache
 from typing import Annotated
+from uuid import UUID
 
-from fastapi import Depends, Request, Security
+from fastapi import Depends, Header, Request, Security
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.auth.hash import hash_api_key
 from app.auth.identity import IdentityContext
 from app.auth.memory_repository import create_in_memory_repository
 from app.auth.models import APIKey
+from app.auth.providers import provide_workspace_service
 from app.auth.repository import APIKeyRepository
 from app.auth.service import APIKeyService
+from app.auth.workspace_service import WorkspaceService
 from app.core.context import RequestContext
 from app.core.settings import get_settings
-from app.exceptions.base import AuthenticationError, AuthorizationError
-
-logger = logging.getLogger(__name__)
+from app.exceptions.base import AuthenticationError, AuthorizationError, ValidationError
 
 _bearer_scheme = HTTPBearer(auto_error=False)
 
@@ -74,44 +75,83 @@ async def require_admin_key(
     if api_key.key not in admin_hashes:
         raise AuthorizationError("Admin access required.")
 
-    await _update_context(request, api_key)
+    _update_context(request, api_key, role=None)
     return api_key
 
 
-async def require_api_key(
+def _requested_workspace(request: Request, header: str | None) -> str | None:
+    """Keep explicit route and header selectors consistent."""
+    route_id: str | None = request.path_params.get("workspace_id")
+    if header is None and route_id is None:
+        return None
+    if len(request.headers.getlist("X-Workspace-Id")) > 1:
+        raise ValidationError("Expected one X-Workspace-Id header.")
+    raw = header if header is not None else route_id
+    if raw is None or len(raw) != 36:
+        raise ValidationError("Expected a workspace UUID.")
+    try:
+        workspace_id = str(UUID(raw))
+    except ValueError as exc:
+        raise ValidationError("Expected a workspace UUID.") from exc
+    if workspace_id != raw.lower():
+        raise ValidationError("Expected a workspace UUID.")
+    if route_id is not None and route_id != workspace_id:
+        raise AuthorizationError("Workspace selection does not match the route.")
+    return workspace_id
+
+
+async def require_authenticated_key(
     request: Request,
     credentials: Annotated[
         HTTPAuthorizationCredentials | None, Security(_bearer_scheme)
     ],
     service: Annotated[APIKeyService, Depends(provide_api_key_service)],
+    workspaces: Annotated[WorkspaceService, Depends(provide_workspace_service)],
+    workspace_header: Annotated[
+        str | None,
+        Header(alias="X-Workspace-Id", description="Optional target workspace UUID."),
+    ] = None,
 ) -> APIKey:
-    settings = get_settings()
+    """Validate the credential, then resolve the workspace for this request only."""
+    if not get_settings().auth_enabled:
+        api_key = APIKey(key="disabled", name="authentication-disabled")
+    else:
+        if credentials is None:
+            raise AuthenticationError("Missing Authorization header.")
+        api_key = await service.validate(credentials.credentials)
 
-    if not settings.auth_enabled:
-        await _update_context(
-            request,
-            APIKey(key="disabled", name="authentication-disabled"),
-        )
-        return APIKey(key="disabled", name="authentication-disabled")
+    selected = _requested_workspace(request, workspace_header)
+    if selected is not None and selected != api_key.workspace_id:
+        if not api_key.can_switch_workspace or api_key.user_id is None:
+            raise AuthorizationError("This API key cannot switch workspaces.")
+        api_key = replace(api_key, workspace_id=selected)
 
-    if credentials is None:
-        raise AuthenticationError("Missing Authorization header.")
-
-    api_key = await service.validate(credentials.credentials)
-    await _update_context(request, api_key)
+    role = None
+    if api_key.user_id is not None and api_key.workspace_id is not None:
+        role = await workspaces.require_role(api_key.workspace_id, api_key.user_id)
+    elif api_key.can_switch_workspace:
+        raise AuthorizationError("A valid workspace membership is required.")
+    _update_context(request, api_key, role)
     return api_key
 
 
-async def _update_context(request: Request, api_key: APIKey) -> None:
-    context: RequestContext = getattr(request.state, "context", None)  # type: ignore[assignment]
-    if context is None:
-        return
+async def require_api_key(
+    request: Request,
+    api_key: Annotated[APIKey, Depends(require_authenticated_key)],
+) -> APIKey:
+    """Apply workspace write restrictions separately from account operations."""
+    context: RequestContext = request.state.context
+    if (
+        context.identity is not None
+        and context.identity.role == "viewer"
+        and request.method not in {"GET", "HEAD", "OPTIONS"}
+    ):
+        raise AuthorizationError("This workspace role is read-only.")
+    return api_key
 
-    # Resolve workspace role when both user and workspace are bound
-    role: str | None = None
-    if api_key.workspace_id is not None and api_key.user_id is not None:
-        role = await _resolve_role(api_key.workspace_id, api_key.user_id)
 
+def _update_context(request: Request, api_key: APIKey, role: str | None) -> None:
+    context: RequestContext = request.state.context
     identity = IdentityContext(
         user_id=api_key.user_id,
         workspace_id=api_key.workspace_id,
@@ -122,37 +162,3 @@ async def _update_context(request: Request, api_key: APIKey) -> None:
     request.state.context = context.with_auth(api_key.key, api_key.name).with_identity(
         identity
     )
-
-
-async def _resolve_role(workspace_id: str, user_id: str) -> str | None:
-    """Resolve the workspace role for a user.
-
-    Uses the same storage backend as the auth system to avoid introducing
-    a hard dependency on Postgres at the dependency level.
-    """
-    settings = get_settings()
-    try:
-        if settings.auth_storage == "postgres":
-            from app.auth.workspaces_repository import PostgresWorkspaceRepository
-            from app.db.session import create_async_session_factory
-
-            session_factory = create_async_session_factory()
-            ws_repo: PostgresWorkspaceRepository = PostgresWorkspaceRepository(
-                session_factory
-            )
-        else:
-            # Memory mode: role isn't persisted across requests, so we
-            # can only return None here.  register/login set identity
-            # directly with the correct role.
-            return None
-
-        member = await ws_repo.get_member(workspace_id, user_id)
-        return member.role if member else None
-    except Exception:
-        logger.debug(
-            "Failed to resolve role for user=%s workspace=%s",
-            user_id,
-            workspace_id,
-            exc_info=True,
-        )
-        return None

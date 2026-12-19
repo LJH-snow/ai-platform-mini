@@ -119,6 +119,11 @@ class WorkspaceService:
 
     # ── Member management ───────────────────────────────────────────────
 
+    async def require_role(self, workspace_id: str, user_id: str) -> str:
+        """Resolve membership on every request, including after removal."""
+        member = await self._require_member_role(workspace_id, user_id, _ROLES)
+        return member.role
+
     async def _require_member_role(
         self,
         workspace_id: str,

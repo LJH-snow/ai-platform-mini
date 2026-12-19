@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from app.auth.dependencies import require_api_key
 from app.auth.models import APIKey
 from app.core.container import provide_prompt_registry
+from app.exceptions.base import AuthorizationError
 from app.prompts.models import PromptVersionSummary
 from app.prompts.service import PromptRegistryService
 
@@ -100,23 +101,27 @@ async def list_versions(
     ]
 
 
+def _write_workspace(api_key: APIKey) -> str | None:
+    """A user key with a missing binding cannot edit global templates."""
+    if api_key.user_id is not None and api_key.workspace_id is None:
+        raise AuthorizationError("A workspace is required to edit prompts.")
+    return api_key.workspace_id
+
+
 @router.post("/{name}/versions", response_model=PromptVersionResponse, status_code=201)
 async def create_version(
     name: str,
     body: CreateVersionRequest,
-    request: Request,
-    _api_key: Annotated[APIKey, Depends(require_api_key)],
+    api_key: Annotated[APIKey, Depends(require_api_key)],
     registry: Annotated[PromptRegistryService, Depends(provide_prompt_registry)],
 ) -> PromptVersionResponse:
-    identity = request.state.context.identity
-    ws_id = identity.workspace_id if identity else None
-    created_by = identity.user_id if identity else None
+    ws_id = _write_workspace(api_key)
     record = await registry.create_version(
         name=name,
         content=body.content,
         variables=body.variables,
         workspace_id=ws_id,
-        created_by=created_by,
+        created_by=api_key.user_id,
     )
     return PromptVersionResponse(
         name=record.name,
@@ -131,12 +136,10 @@ async def create_version(
 async def activate_version(
     name: str,
     body: ActivateRequest,
-    request: Request,
-    _api_key: Annotated[APIKey, Depends(require_api_key)],
+    api_key: Annotated[APIKey, Depends(require_api_key)],
     registry: Annotated[PromptRegistryService, Depends(provide_prompt_registry)],
 ) -> PromptVersionResponse:
-    identity = request.state.context.identity
-    ws_id = identity.workspace_id if identity else None
+    ws_id = _write_workspace(api_key)
     ok = await registry.activate(name, body.version, workspace_id=ws_id)
     if not ok:
         from fastapi import HTTPException

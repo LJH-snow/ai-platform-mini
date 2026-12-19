@@ -32,6 +32,7 @@ class APIKeyService:
             id=record.id,
             user_id=record.user_id,
             workspace_id=record.workspace_id,
+            can_switch_workspace=record.can_switch_workspace,
         )
 
     async def create_key(
@@ -39,6 +40,8 @@ class APIKeyService:
         name: str,
         user_id: str | None = None,
         workspace_id: str | None = None,
+        *,
+        can_switch_workspace: bool = False,
     ) -> tuple[APIKeyMetadata, str]:
         raw_key = f"sk-{secrets.token_urlsafe(32)}"
         key_hash = hash_api_key(raw_key)
@@ -49,6 +52,7 @@ class APIKeyService:
             status="active",
             user_id=user_id,
             workspace_id=workspace_id,
+            can_switch_workspace=can_switch_workspace,
             created_at=now,
         )
         saved = await self._repository.create_key(record)
@@ -83,7 +87,9 @@ class APIKeyService:
             for r in records
         ]
 
-    async def list_keys_for_user(self, user_id: str) -> list[APIKeyMetadata]:
+    async def list_keys_for_user(
+        self, user_id: str, *, caller: APIKey | None = None
+    ) -> list[APIKeyMetadata]:
         records = await self._repository.list_keys_for_user(user_id)
         return [
             APIKeyMetadata(
@@ -94,6 +100,7 @@ class APIKeyService:
                 last_used_at=r.last_used_at,
             )
             for r in records
+            if _can_manage_key(caller, r)
         ]
 
     async def find_hash_by_prefix(self, prefix: str) -> str | None:
@@ -109,7 +116,7 @@ class APIKeyService:
         return matches[0].key_hash
 
     async def find_hash_by_prefix_for_user(
-        self, prefix: str, user_id: str
+        self, prefix: str, user_id: str, *, caller: APIKey | None = None
     ) -> str | None:
         if len(prefix) != 8 or not all(c in "0123456789abcdef" for c in prefix):
             raise ValidationError(
@@ -118,6 +125,7 @@ class APIKeyService:
         matches = await self._repository.find_by_key_hash_prefix_for_user(
             prefix, user_id
         )
+        matches = [r for r in matches if _can_manage_key(caller, r)]
         if len(matches) == 0:
             return None
         if len(matches) > 1:
@@ -157,3 +165,14 @@ class APIKeyService:
             logger.warning("touch_last_used failed for hash=%s", key_hash[:12])
             return
         self._touch_cache[key_hash] = now
+
+
+def _can_manage_key(caller: APIKey | None, target: APIKeyRecord) -> bool:
+    """A fixed key cannot manage other workspaces or login credentials."""
+    if caller is None:
+        return True
+    if caller.user_id != target.user_id:
+        return False
+    return caller.can_switch_workspace or (
+        not target.can_switch_workspace and caller.workspace_id == target.workspace_id
+    )

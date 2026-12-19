@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Coroutine, Iterator
+from collections.abc import AsyncIterator, Coroutine, Iterator
 from typing import Any, cast
 
 import pytest
@@ -16,7 +16,11 @@ from app.auth.dependencies import provide_api_key_service
 from app.auth.hash import hash_api_key
 from app.auth.memory_repository import InMemoryAPIKeyRepository
 from app.auth.models import APIKeyRecord
+from app.auth.providers import provide_workspace_service
 from app.auth.service import APIKeyService
+from app.auth.users_repository import InMemoryUserRepository
+from app.auth.workspace_service import WorkspaceService
+from app.auth.workspaces_repository import InMemoryWorkspaceRepository
 from app.core.container import provide_workflow_builder_service
 from app.main import app
 from app.tools.calculator import CalculatorTool
@@ -59,7 +63,13 @@ def _definition() -> dict[str, object]:
 
 
 @pytest.fixture()
-def api_env() -> Iterator[None]:
+async def api_env() -> AsyncIterator[None]:
+    workspaces = InMemoryWorkspaceRepository()
+    await workspaces.add_member(WS_A, "user-a", "member")
+    await workspaces.add_member(WS_B, "user-b", "member")
+    app.dependency_overrides[provide_workspace_service] = lambda: WorkspaceService(
+        workspaces, InMemoryUserRepository()
+    )
     key_repo = InMemoryAPIKeyRepository(
         [
             APIKeyRecord(
@@ -90,6 +100,7 @@ def api_env() -> Iterator[None]:
     app.dependency_overrides[provide_api_key_service] = lambda: key_svc
     yield
     app.dependency_overrides.pop(provide_api_key_service, None)
+    app.dependency_overrides.pop(provide_workspace_service, None)
 
 
 @pytest.fixture()

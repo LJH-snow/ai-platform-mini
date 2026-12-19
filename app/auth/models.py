@@ -9,6 +9,7 @@ class APIKey:
     id: str | None = None
     user_id: str | None = None
     workspace_id: str | None = None
+    can_switch_workspace: bool = False
 
 
 @dataclass
@@ -21,6 +22,7 @@ class APIKeyRecord:
     workspace_id: str | None = None
     created_at: datetime | None = None
     last_used_at: datetime | None = None
+    can_switch_workspace: bool = False
 
 
 @dataclass(frozen=True)

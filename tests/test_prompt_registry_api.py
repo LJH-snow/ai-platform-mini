@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import AsyncIterator
 
 import pytest
 from fastapi.testclient import TestClient
@@ -13,7 +13,11 @@ from app.auth.dependencies import provide_api_key_service
 from app.auth.hash import hash_api_key
 from app.auth.memory_repository import InMemoryAPIKeyRepository
 from app.auth.models import APIKeyRecord
+from app.auth.providers import provide_workspace_service
 from app.auth.service import APIKeyService
+from app.auth.users_repository import InMemoryUserRepository
+from app.auth.workspace_service import WorkspaceService
+from app.auth.workspaces_repository import InMemoryWorkspaceRepository
 from app.core.container import provide_prompt_registry
 from app.main import app
 from app.prompts.repository import InMemoryPromptRepository
@@ -24,9 +28,15 @@ _EMPTY_WORKSPACE_KEY = "sk-prompt-empty-test"
 
 
 @pytest.fixture
-def client() -> Iterator[TestClient]:
+async def client() -> AsyncIterator[TestClient]:
     app.dependency_overrides.clear()
     _clear_auth_service_caches()
+    workspaces = InMemoryWorkspaceRepository()
+    await workspaces.add_member("ws-1", "u-ws", "member")
+    await workspaces.add_member("ws-2", "u-empty", "member")
+    app.dependency_overrides[provide_workspace_service] = lambda: WorkspaceService(
+        workspaces, InMemoryUserRepository()
+    )
     key_records = [
         APIKeyRecord(
             key_hash=hash_api_key(_WORKSPACE_KEY),

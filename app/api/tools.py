@@ -23,8 +23,7 @@ class ToolResponse(BaseModel):
     enabled_by_default: bool
     owner: str
     enabled: bool
-    # False for keys without a workspace: the toggle is read-only for
-    # them (overrides require a workspace).
+    # Both viewers and unbound keys see a read-only toggle.
     can_manage: bool = False
 
 
@@ -42,11 +41,9 @@ async def list_tools(
 ) -> list[ToolResponse]:
     identity = request.state.context.identity
     ws_id = identity.workspace_id if identity else None
-    # Tools are global registry resources; keys without a workspace see
-    # the global view (seeded defaults, no overrides).  The enable
-    # toggle below stays conservative (404 without a workspace).
+    can_manage = ws_id is not None and identity.role != "viewer"
     rows = await service.list_tools_with_state(ws_id)
-    return [_to_tool_response(row, can_manage=ws_id is not None) for row in rows]
+    return [_to_tool_response(row, can_manage=can_manage) for row in rows]
 
 
 def _to_tool_response(

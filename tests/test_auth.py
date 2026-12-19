@@ -7,6 +7,8 @@ from app.auth.memory_repository import InMemoryAPIKeyRepository
 from app.auth.models import APIKeyRecord
 from app.auth.service import APIKeyService
 from app.main import app
+from app.providers.mock import MockProvider
+from app.services.chat_service import ChatService, get_chat_service
 
 client = TestClient(app)
 
@@ -63,6 +65,13 @@ def test_invalid_key_returns_401() -> None:
     assert response.json()["code"] == "AUTHENTICATION_ERROR"
 
 
+@pytest.fixture
+def offline_chat() -> None:
+    """Exercise real auth without depending on a running local model."""
+    app.dependency_overrides[get_chat_service] = lambda: ChatService(MockProvider())
+
+
+@pytest.mark.usefixtures("offline_chat")
 def test_valid_key_passes_auth() -> None:
     service = _make_service(_RAW_KEY)
 
@@ -80,7 +89,7 @@ def test_valid_key_passes_auth() -> None:
     finally:
         app.dependency_overrides.clear()
 
-    assert response.status_code != 401
+    assert response.status_code == 200
 
 
 def test_empty_keys_returns_401_when_auth_enabled() -> None:
@@ -102,6 +111,7 @@ def test_empty_keys_returns_401_when_auth_enabled() -> None:
     assert response.status_code == 401
 
 
+@pytest.mark.usefixtures("offline_chat")
 def test_auth_disabled_allows_anonymous(monkeypatch: pytest.MonkeyPatch) -> None:
     from app.core.settings import get_settings
 
@@ -117,7 +127,7 @@ def test_auth_disabled_allows_anonymous(monkeypatch: pytest.MonkeyPatch) -> None
     finally:
         get_settings.cache_clear()
 
-    assert response.status_code != 401
+    assert response.status_code == 200
 
 
 def test_health_endpoint_does_not_require_auth() -> None:
