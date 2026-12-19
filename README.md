@@ -11,6 +11,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
 - [技术栈](#技术栈)
 - [架构总览](#架构总览)
 - [核心能力](#核心能力)
+- [Prompt 版本对比评测](#prompt-版本对比评测)
 - [前端平台](#前端平台)
 - [快速开始](#快速开始)
 - [Docker 演示](#docker-演示)
@@ -58,7 +59,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
   计费计划、审计日志；RAG 文档按租户隔离；Prompt、原始 Tool payload、Provider
   响应和敏感信息不公开。
 - 公开认证端点按 IP 限流（默认 20 次/分钟，可通过环境变量调整或关闭）。
-- **工程质量**：后端 100 个测试文件、1181 个测试用例（默认 1131 通过、50 个
+- **工程质量**：后端 104 个测试文件、1232 个测试用例（默认 1179 通过、53 个
   PostgreSQL 集成用例按需启用）+ 前端 Vitest/Playwright/a11y 门禁、真实浏览器
   验证、失败/超时/断连回归、多 Python 版本 CI 和 Code Review 记录。
 
@@ -302,6 +303,52 @@ trace + metrics"]
 - **Agent Benchmark**：通过真实 `AgentService` 逐任务执行 golden 任务集，
   四项指标落 `agent_benchmark_runs` 表，前端 Agent Studio 可运行与查看历史
 
+### Prompt 版本对比评测
+
+在激活新版本前，可以用同一个 Agent 对同一组问题分别运行两个已保存的版本。
+报告列出通过率、完成率、工具命中率、平均步数、平均延迟、平均和总 Token，
+并标出哪些用例从通过变成失败，哪些从失败变成通过。
+
+1. 在 **Agent Studio** 准备一个已启用的 Agent，最大步数设为 1–20。
+2. 在 **Prompt Studio → 编辑与版本** 选择模板，保存两个不同的版本。
+   未激活的草稿也可以参与评测。若本空间存在版本，列表只显示本空间版本，
+   否则读取全局版本。全局和本地的同号版本不会混用。
+3. 打开 **版本对比评测**，选定 Agent、基准版、候选版。使用 3 条内置用例，
+   或选择 **自定义 → 导入 JSON**，载入[中文示例](docs/examples/prompt-comparison.zh.json)。
+   可以把内置用例复制为自定义用例，也可以将编辑后的用例导出到本地。
+4. 点击 **运行对比**。每题分别运行两次 Agent，可能发起多次模型和工具调用。
+   下方 **评测历史** 可回看当前模板最近 20 份报告。确认结果后，仍需手动激活版本。
+
+**如何解读报告**
+
+- 任务完成率统计运行状态为 `completed` 的比例。用例通过还要求工具调用成功、
+  所有指定检查通过。工具命中率只统计明确设置了工具检查的题目。
+  计算器报错、知识库无来源或检索失败均不算成功。
+- 变化值按候选减基准计算，比例差以百分点显示。平均步数和平均延迟只统计已完成任务。
+  Token 覆盖所有任务，任一题缺少完整用量时，对应版本的总量、均值及双方差值显示为
+  `—`。平台仍记录已确认的实际用量。
+- 每个版本在每题上运行一次。模型随机性和外部工具状态可能影响结果，
+  单次比较不能证明该版本在所有场景中表现更好。
+
+**评测范围和数据保留**
+
+每次对比只读取一次待测版本内容，固定模型、温度、最大步数、可用工具和基础协议。
+每题交替由基准版或候选版先执行。对 `agent_protocol` 直接替换决策协议，
+对其他模板临时替换 Agent 的自定义提示词。评测不读取个人长期记忆、不写聊天历史，
+不修改 Agent 定义或当前激活版本。工具仍受工作空间开关、权限和执行器风险级别限制。
+
+自定义集包含 1–10 条用例，每条 `message` 最多 2000 个字符。
+`expected_tool_calls` 省略或为 `null` 时跳过工具匹配，空数组要求不调用工具，
+非空数组要求成功调用列出的所有工具（最多 16 个不同名称）。
+`expected_answer_contains` 可选，按区分大小写的文本片段匹配，最多 256 个字符。
+问题随运行发送到配置的模型服务。报告按序号记录检查结果、工具名、指标和失败原因，
+不保存提示词正文、原题、预期回答片段、模型回答或工具参数。需要复用时请自行导出用例。
+
+工作空间的 `viewer` 可以查看报告。发起评测需要写权限，并受已生效订阅的
+`benchmark` 权益、限流和 Token 配额约束。无订阅的空间沿用现有开放策略。
+`AUTH_STORAGE=postgres` 时启动自动创建 `prompt_comparison_runs` 表，
+删除 Agent 后仍可回看报告。内存模式重启后历史清空。
+
 ## 前端平台
 
 前端位于 `frontend/`，基于 Vite、React 19 和 TypeScript，生产构建由 nginx
@@ -313,7 +360,7 @@ trace + metrics"]
   回退到当前任务
 - **知识库**：文档上传（6 种格式）、任务状态、文档列表/删除/预览、
   RAG readiness 状态机
-- **Prompt Studio**：模板版本历史、保存即新版本、设为当前版本/回滚
+- **Prompt Studio** 支持版本保存、激活、回滚、双版本评测和逐题结果回看
 - **Agent Studio**：Agent 定义（模型/Prompt 版本/工具勾选/步数/温度）、
   Benchmark 运行与历史
 - **多 Agent 编排**：任务输入 + 运行配置（子任务数/并发/失败策略/超时/预算）、
@@ -518,6 +565,10 @@ GitHub Actions（`.github/workflows/ci.yml`）4 个 job：
 | PUT | `/api/v1/tools/{tool_name}` | 切换工具启用状态 |
 | POST | `/api/v1/benchmarks/run` | 运行 golden 任务集（真实执行） |
 | GET | `/api/v1/benchmarks/runs` | Benchmark 运行历史（可选 `agent_id`） |
+| GET | `/api/v1/benchmarks/prompt-comparisons/default-cases` | 获取可编辑的内置用例 |
+| POST | `/api/v1/benchmarks/prompt-comparisons` | 提交 `agent_id`、`prompt_name`、`baseline_version`、`candidate_version` 和可选 `cases`，返回完整报告 |
+| GET | `/api/v1/benchmarks/prompt-comparisons` | 工作空间内的报告摘要，支持 `prompt_name`、`agent_id`、`limit`（默认 20，最多 50） |
+| GET | `/api/v1/benchmarks/prompt-comparisons/{run_id}` | 报告详情，包含逐题结果，跨空间返回 404 |
 
 ### RAG / 工作流
 
@@ -915,7 +966,7 @@ frontend/
 
 scripts/             # ingest / evaluate_rag / demo / 回填脚本
 docs/                # 路线图、设计文档、开发日志
-tests/               # 后端测试（100 个文件、1181 个用例）
+tests/               # 后端测试（104 个文件、1232 个用例）
 ```
 
 ## 设计原则
@@ -1052,3 +1103,5 @@ Sprint 1–M2 的逐条交付、学习总结与 Code Review 沉淀见
 26. **Sprint M19 工作空间切换**引入请求级空间选择。侧栏、管理页和业务请求共享
     经服务端确认的空间，切换后重置会话和编辑状态。Agent 检索、工具开关、
     多 Agent 画布和用量统计均按选定空间隔离。
+27. **Sprint M20 Prompt 版本对比评测**支持内置与自定义用例、双版本运行、逐题
+    退步分析和工作空间历史。详见[使用说明](#prompt-版本对比评测)。

@@ -1,0 +1,16 @@
+[
+  {
+    "message": "请使用 calculator 计算 27 × 18，最后用阿拉伯数字给出结果。",
+    "expected_tool_calls": ["calculator"],
+    "expected_answer_contains": "486"
+  },
+  {
+    "message": "不要调用工具。请只回复“已收到”三个字。",
+    "expected_tool_calls": [],
+    "expected_answer_contains": "已收到"
+  },
+  {
+    "message": "已知订单签收后 7 天内可退货。请用一句话说明这个期限，并保留原文中的“7 天”。",
+    "expected_answer_contains": "7 天"
+  }
+]
