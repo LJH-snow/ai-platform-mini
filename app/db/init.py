@@ -10,7 +10,7 @@ from app.db.agent_models import (
     WorkspaceToolTable,
 )
 from app.db.audit_models import AuditEventTable
-from app.db.benchmark_models import AgentBenchmarkRunTable
+from app.db.benchmark_models import AgentBenchmarkRunTable, PromptComparisonRunTable
 from app.db.billing_models import PlanTable, SubscriptionTable
 from app.db.conversation_models import (
     ConversationMessageTable,
@@ -54,6 +54,7 @@ _CORE_TABLES = [
     AgentToolTable,
     WorkspaceToolTable,
     AgentBenchmarkRunTable,
+    PromptComparisonRunTable,
     AuditEventTable,
     PlanTable,
     SubscriptionTable,

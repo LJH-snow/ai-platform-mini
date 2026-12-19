@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from app.billing.service import PlanService
     from app.evals.agent_benchmark import AgentBenchmarkRunner
     from app.evals.multi_agent_compare import MultiAgentCompareRunner
+    from app.evals.prompt_comparison_repository import PromptComparisonRepository
     from app.mcp.manager import MCPToolManager
     from app.prompts.service import PromptRegistryService
     from app.rag.embedder import Embedder
@@ -574,6 +575,18 @@ def provide_agent_definition_service() -> AgentDefinitionService:
 
 
 @lru_cache
+def provide_prompt_comparison_repository() -> PromptComparisonRepository:
+    from app.evals.prompt_comparison_repository import (
+        InMemoryPromptComparisonRepository,
+        PostgresPromptComparisonRepository,
+    )
+
+    if get_settings().auth_storage == "postgres":
+        return PostgresPromptComparisonRepository(provide_session_factory())
+    return InMemoryPromptComparisonRepository()
+
+
+@lru_cache
 def provide_agent_benchmark_runner() -> AgentBenchmarkRunner:
     """Provide the AgentBenchmarkRunner backed by the real AgentService."""
     from app.evals.agent_benchmark import AgentBenchmarkRunner
@@ -739,6 +752,7 @@ def clear_container_cache() -> None:
     )
 
     # Clear in reverse dependency order: dependents before their deps.
+    provide_prompt_comparison_repository.cache_clear()
     provide_agent_benchmark_runner.cache_clear()
     provide_multi_agent_compare_runner.cache_clear()
     provide_workflow_builder_service.cache_clear()

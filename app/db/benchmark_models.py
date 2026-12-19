@@ -1,4 +1,4 @@
-"""Agent Benchmark ORM model (Sprint B)."""
+"""Persistence models for agent benchmarks and paired prompt evaluations."""
 
 from datetime import datetime
 
@@ -8,6 +8,7 @@ from sqlalchemy import (
     DateTime,
     Float,
     ForeignKey,
+    Index,
     Integer,
     String,
     Uuid,
@@ -40,4 +41,22 @@ class AgentBenchmarkRunTable(Base):
     )
     created_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
+    )
+
+
+class PromptComparisonRunTable(Base):
+    """One paired result, retained independently of its source agent."""
+
+    __tablename__ = "prompt_comparison_runs"
+    __table_args__ = (
+        Index("ix_prompt_comparison_history", "workspace_id", "created_at", "id"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), nullable=False)
+    agent_id: Mapped[str] = mapped_column(String(128), nullable=False)
+    prompt_name: Mapped[str] = mapped_column(String(128), nullable=False)
+    payload: Mapped[dict[str, object]] = mapped_column(JSON, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, server_default=func.now()
     )
