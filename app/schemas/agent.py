@@ -180,6 +180,9 @@ class AgentRunResponse(BaseModel):
     """Public result for one synchronous Agent Runtime execution."""
 
     run_id: str
+    approval_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     thread_id: str | None = None
     status: RunStatus
     answer: str | None = None
@@ -213,6 +216,9 @@ class AgentStreamEvent(BaseModel):
         "run_stopped",
     ]
     run_id: str
+    approval_id: str | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     thread_id: str | None = None
     request_id: str | None = None
     sequence: int

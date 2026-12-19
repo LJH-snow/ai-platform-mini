@@ -1,17 +1,19 @@
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.agents.models import AgentEventKind, RunStatus, StopReason
 from app.auth.models import APIKey
 from app.core.context import RequestContext
 from app.db.models import AgentRunRecordTable
 from app.schemas.admin import AgentRunRecordResponse, AgentRunRecordSummary
-from app.schemas.agent import AgentRunRequest, AgentRunResponse
+from app.schemas.agent import AgentEventSummary, AgentRunRequest, AgentRunResponse
 
 
 class AgentRunRecordService:
@@ -58,6 +60,67 @@ class AgentRunRecordService:
         async with self._session_factory() as session:
             await session.merge(row)
             await session.commit()
+
+    async def close_waiting(
+        self,
+        workspace_id: str,
+        run_id: str,
+        approval_id: str,
+        reason: StopReason,
+        at: datetime,
+    ) -> None:
+        """Close only the current paused segment; waiting time is not runtime."""
+        if reason in (StopReason.APPROVAL_EXPIRED, StopReason.APPROVAL_REJECTED):
+            status = RunStatus.STOPPED
+        elif reason == StopReason.APPROVAL_FAILED:
+            status = RunStatus.FAILED
+        else:
+            raise ValueError("Expected a terminal approval reason.")
+        if at.utcoffset() is None:
+            raise ValueError("Approval timestamps must include a timezone.")
+        at = at.astimezone(UTC)
+        table = AgentRunRecordTable
+        statement = (
+            select(table)
+            .where(
+                table.workspace_id == workspace_id,
+                table.run_id == run_id,
+                table.status == RunStatus.WAITING_APPROVAL,
+                table.payload["approval_id"].as_string() == approval_id,
+            )
+            .with_for_update()
+        )
+        async with self._session_factory.begin() as session:
+            row = await session.scalar(statement)
+            if row is None:
+                return
+            terminal = AgentEventSummary(
+                kind=AgentEventKind.RUN_STOPPED.value,
+                occurred_at=at,
+                status=status,
+                stop_reason=reason,
+            ).model_dump(mode="json")
+            history = row.payload.get("events")
+            events = list(history) if isinstance(history, list) else []
+            if (
+                events
+                and isinstance(events[-1], dict)
+                and events[-1].get("kind") == AgentEventKind.RUN_STOPPED
+            ):
+                events.pop()
+            events.append(terminal)
+            row.status = status.value
+            row.stop_reason = reason.value
+            row.completed_at = at
+            payload = dict(row.payload)
+            payload.pop("approval_id", None)
+            payload.update(
+                status=status.value,
+                stop_reason=reason.value,
+                completed_at=terminal["occurred_at"],
+                events=events,
+            )
+            row.payload = payload
 
     async def list_runs(
         self,
@@ -246,6 +309,24 @@ def project_run_response(
             for key, value in response.items()
             if key in _RESPONSE_ALLOWED_KEYS
         }
+        approval_id = response.get("approval_id")
+        if (
+            response.get("status") == RunStatus.WAITING_APPROVAL
+            and isinstance(approval_id, str)
+            and re.fullmatch(r"[0-9a-f]{32}", approval_id)
+        ):
+            projected_response["approval_id"] = approval_id
+        events = response.get("events")
+        if isinstance(events, list):
+            projected_response["events"] = [
+                {
+                    key: value
+                    for key, value in event.items()
+                    if key in AgentEventSummary.model_fields
+                }
+                for event in events
+                if isinstance(event, dict)
+            ]
         steps = response.get("steps")
         if isinstance(steps, list):
             projected_response["steps"] = [

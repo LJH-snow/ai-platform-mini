@@ -9,6 +9,7 @@ from app.db.agent_models import (
     ToolTable,
     WorkspaceToolTable,
 )
+from app.db.approval_models import ApprovalTable
 from app.db.audit_models import AuditEventTable
 from app.db.benchmark_models import AgentBenchmarkRunTable, PromptComparisonRunTable
 from app.db.billing_models import PlanTable, SubscriptionTable
@@ -59,6 +60,7 @@ _CORE_TABLES = [
     PlanTable,
     SubscriptionTable,
     AgentRunRecordTable,
+    ApprovalTable,
     MultiAgentRunRecordTable,
     MultiAgentRunEventTable,
     MultiAgentConfigTable,
