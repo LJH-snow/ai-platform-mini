@@ -8,6 +8,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, Field
 
+from app.api.prompt_comparisons import router as comparison_router
 from app.auth.dependencies import require_api_key
 from app.auth.models import APIKey
 from app.core.container import provide_agent_benchmark_runner
@@ -16,6 +17,7 @@ from app.evals.benchmark_repository import BenchmarkRunRecord
 from app.schemas.agent import MAX_AGENT_MAX_STEPS
 
 router = APIRouter(prefix="/api/v1/benchmarks", tags=["benchmarks"])
+router.include_router(comparison_router)
 
 
 class BenchmarkRunRequest(BaseModel):

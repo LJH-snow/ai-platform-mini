@@ -187,6 +187,18 @@ class PromptRegistryService:
                 content = content.replace(placeholder, val)
         return content
 
+    async def comparison_pair(
+        self, name: str, baseline: int, candidate: int, *, workspace_id: str
+    ) -> tuple[str, str]:
+        """Snapshot both versions from the same namespace shown in Studio."""
+        records = await self._repo.list_versions(workspace_id, name)
+        if not records:
+            records = await self._repo.list_versions(None, name)
+        versions = {record.version: record.content for record in records}
+        if baseline not in versions or candidate not in versions:
+            raise LookupError("Prompt version not found or not accessible.")
+        return versions[baseline], versions[candidate]
+
     async def list_versions(
         self, name: str, *, workspace_id: str | None = None
     ) -> list[PromptVersionSummary]:
