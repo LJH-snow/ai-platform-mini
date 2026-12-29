@@ -9,8 +9,11 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from typing import TypeVar, cast
 
+from app.agents.correction import correction_reason, next_correction, with_feedback
 from app.agents.models import (
+    MAX_CORRECTIONS,
     AgentAnswerChunk,
+    AgentCorrection,
     AgentDecision,
     AgentEvent,
     AgentEventKind,
@@ -74,26 +77,30 @@ class AgentRuntime:
         self._recorder = recorder
         self._recorder_factory = recorder_factory
 
-    @classmethod
+    @staticmethod
     def _validated_pending_step(
-        cls,
         state: AgentState,
         user_input: str,
         run_id: str | None,
         max_steps: int,
         approval_required: Callable[[ToolCall], bool] | None,
+        max_corrections: int,
     ) -> AgentStep:
         """Reject stale or malformed checkpoints before touching the executor."""
         if (
             not state.run_id
+            or not state.usage_complete
             or (run_id is not None and state.run_id != run_id)
             or state.user_input != user_input
             or not 1 <= len(state.steps) <= max_steps
             or any(step.index != n for n, step in enumerate(state.steps, 1))
             or any(
                 not step.decision.usage_complete
-                or cls._validate_decision(step.decision) is not None
                 or step.decision.answer is not None
+                or (
+                    step.decision.token_usage is not None
+                    and step.decision.token_usage < 0
+                )
                 for step in state.steps
             )
             or any(
@@ -104,6 +111,16 @@ class AgentRuntime:
             != sum(step.decision.token_usage or 0 for step in state.steps)
         ):
             raise ValueError("Invalid approval checkpoint.")
+        # A malformed response may precede an approval only if it was charged
+        # and the recorded following step was an authorized correction.
+        for index, step in enumerate(state.steps):
+            if not step.decision.tool_calls and (
+                not max_corrections or step.decision.token_usage is None
+            ):
+                raise ValueError("Invalid approval checkpoint.")
+            expected = next_correction(state.steps[:index], max_corrections)
+            if step.correction != expected:
+                raise ValueError("Invalid approval correction history.")
         pending = state.steps[-1]
         if (
             pending.tool_results
@@ -119,6 +136,7 @@ class AgentRuntime:
         user_input: str,
         *,
         max_steps: int = 8,
+        max_corrections: int = 0,
         timeout: float | None = None,
         deadline: float | None = None,
         cancel_event: asyncio.Event | None = None,
@@ -136,6 +154,13 @@ class AgentRuntime:
             raise ValueError("user_input must not be empty")
         if max_steps < 1:
             raise ValueError("max_steps must be greater than zero")
+        if (
+            type(max_corrections) is not int
+            or not 0 <= max_corrections <= MAX_CORRECTIONS
+        ):
+            raise ValueError(
+                f"max_corrections must be an integer from 0 to {MAX_CORRECTIONS}"
+            )
         if timeout is not None and timeout < 0:
             raise ValueError("timeout must not be negative")
         if token_budget is not None and token_budget < 0:
@@ -153,7 +178,12 @@ class AgentRuntime:
             # The caller has exclusively claimed one server-side checkpoint.
             # Preserve its transcript and charges, without mutating the snapshot.
             pending = self._validated_pending_step(
-                resume_state, user_input, run_id, max_steps, approval_required
+                resume_state,
+                user_input,
+                run_id,
+                max_steps,
+                approval_required,
+                max_corrections,
             )
             state = replace(
                 resume_state,
@@ -207,6 +237,19 @@ class AgentRuntime:
                     )
 
                 resuming = pending is not None
+                correction = (
+                    pending.correction
+                    if pending is not None
+                    else next_correction(state.steps, max_corrections)
+                )
+                if isinstance(correction, StopReason):
+                    return self._finish(
+                        recorder=recorder,
+                        state=state,
+                        events=events,
+                        status=RunStatus.STOPPED,
+                        stop_reason=correction,
+                    )
                 self._append_event(
                     events,
                     recorder=recorder,
@@ -221,8 +264,24 @@ class AgentRuntime:
                         decision = pending.decision
                         pending = None
                     else:
+                        model_state = state
+                        if correction is not None:
+                            self._append_event(
+                                events,
+                                recorder=recorder,
+                                kind=AgentEventKind.CORRECTION_STARTED,
+                                run_id=resolved_run_id,
+                                step_index=step_index,
+                                correction=correction,
+                                cumulative_token_usage=state.token_usage,
+                            )
+                            model_state = with_feedback(state, correction)
+                            # A synchronous observer may cancel at this boundary.
+                            stop = self._check_stop(effective_deadline, cancel_event)
+                            if stop is not None:
+                                raise _RuntimeStop(stop)
                         decision = await self._await_controlled(
-                            self._model.decide(state),
+                            self._model.decide(model_state),
                             effective_deadline=effective_deadline,
                             cancel_event=cancel_event,
                         )
@@ -271,7 +330,21 @@ class AgentRuntime:
                     )
 
                 invalid_reason = self._validate_decision(decision)
+                correctable_decision = (
+                    invalid_reason is not None
+                    and max_corrections > 0
+                    and (decision.token_usage is None or decision.token_usage >= 0)
+                )
+                if correctable_decision:
+                    # A malformed decision must not expose or execute its payload.
+                    decision = AgentDecision(
+                        token_usage=decision.token_usage,
+                        usage_complete=decision.usage_complete,
+                    )
                 if not resuming:
+                    state.usage_complete = (
+                        state.usage_complete and decision.usage_complete
+                    )
                     self._append_event(
                         events,
                         recorder=recorder,
@@ -280,12 +353,12 @@ class AgentRuntime:
                         step_index=step_index,
                         decision=decision,
                         cumulative_token_usage=(
-                            state.token_usage
-                            if decision.token_usage is None
-                            else state.token_usage + decision.token_usage
+                            state.token_usage + (decision.token_usage or 0)
+                            if state.usage_complete
+                            else None
                         ),
                     )
-                if invalid_reason is not None:
+                if invalid_reason is not None and not correctable_decision:
                     return self._finish(
                         recorder=recorder,
                         state=state,
@@ -297,8 +370,21 @@ class AgentRuntime:
 
                 if not resuming and decision.token_usage is not None:
                     state.token_usage += decision.token_usage
-                if token_budget is not None and state.token_usage > token_budget:
-                    state.steps.append(AgentStep(index=step_index, decision=decision))
+                step = AgentStep(
+                    index=step_index, decision=decision, correction=correction
+                )
+                if token_budget is not None and (
+                    state.token_usage > token_budget
+                    or (
+                        correctable_decision
+                        and (
+                            not decision.usage_complete
+                            or decision.token_usage is None
+                            or state.token_usage >= token_budget
+                        )
+                    )
+                ):
+                    state.steps.append(step)
                     self._append_event(
                         events,
                         recorder=recorder,
@@ -316,9 +402,29 @@ class AgentRuntime:
                         stop_reason=StopReason.TOKEN_BUDGET_EXCEEDED,
                     )
 
+                if correctable_decision:
+                    state.steps.append(step)
+                    self._append_event(
+                        events,
+                        recorder=recorder,
+                        kind=AgentEventKind.STEP_COMPLETED,
+                        run_id=resolved_run_id,
+                        step_index=step_index,
+                        status=RunStatus.FAILED,
+                        include_result=False,
+                        include_recorder=False,
+                    )
+                    continue
+
                 if decision.answer is not None:
                     answer = decision.answer
-                    if stream_answer:
+                    # Streaming the answer is a fresh, billable model call.
+                    # Reuse the validated answer if no budget remains for it.
+                    use_stream = stream_answer and (
+                        token_budget is None
+                        or (state.usage_complete and state.token_usage < token_budget)
+                    )
+                    if use_stream:
                         try:
                             answer = await self._consume_answer_stream(
                                 events=events,
@@ -370,10 +476,19 @@ class AgentRuntime:
                                 stop_reason=StopReason.MODEL_ERROR,
                                 error=str(exc),
                             )
+                    if token_budget is not None and state.token_usage > token_budget:
+                        state.steps.append(step)
+                        return self._finish(
+                            recorder=recorder,
+                            state=state,
+                            events=events,
+                            status=RunStatus.STOPPED,
+                            stop_reason=StopReason.TOKEN_BUDGET_EXCEEDED,
+                        )
                     state.messages.append(
                         AgentMessage(role="assistant", content=answer)
                     )
-                    if not stream_answer:
+                    if not use_stream:
                         self._append_event(
                             events,
                             recorder=recorder,
@@ -382,7 +497,7 @@ class AgentRuntime:
                             step_index=step_index,
                             message=answer,
                         )
-                    state.steps.append(AgentStep(index=step_index, decision=decision))
+                    state.steps.append(step)
                     self._append_event(
                         events,
                         recorder=recorder,
@@ -406,13 +521,27 @@ class AgentRuntime:
                     and decision.tool_calls
                     and not decision.usage_complete
                 ):
-                    state.steps.append(AgentStep(index=step_index, decision=decision))
+                    state.steps.append(step)
                     return self._finish(
                         recorder=recorder,
                         state=state,
                         events=events,
                         status=RunStatus.STOPPED,
                         stop_reason=StopReason.TOKEN_BUDGET_EXCEEDED,
+                    )
+
+                if (
+                    max_corrections
+                    and not resuming
+                    and self._repeats_failed_call(state, decision)
+                ):
+                    state.steps.append(step)
+                    return self._finish(
+                        recorder=recorder,
+                        state=state,
+                        events=events,
+                        status=RunStatus.STOPPED,
+                        stop_reason=StopReason.REPEATED_TOOL_CALL,
                     )
 
                 if (
@@ -430,7 +559,7 @@ class AgentRuntime:
                             status=RunStatus.FAILED,
                             stop_reason=StopReason.INVALID_DECISION,
                         )
-                    state.steps.append(AgentStep(index=step_index, decision=decision))
+                    state.steps.append(step)
                     stop_reason = self._check_stop(effective_deadline, cancel_event)
                     if (
                         stop_reason is None
@@ -541,11 +670,7 @@ class AgentRuntime:
                         message=result.error,
                     )
 
-                completed_step = AgentStep(
-                    index=step_index,
-                    decision=decision,
-                    tool_results=tuple(tool_results),
-                )
+                completed_step = replace(step, tool_results=tuple(tool_results))
                 if resuming:
                     state.steps[-1] = completed_step
                 else:
@@ -633,6 +758,9 @@ class AgentRuntime:
             raise RuntimeError("streaming answer returned an invalid iterator")
         iterator = stream.__aiter__()
         parts: list[str] = []
+        prior_complete = state.usage_complete
+        state.usage_complete = False
+        received_usage = False
         try:
             while True:
                 try:
@@ -645,6 +773,16 @@ class AgentRuntime:
                     break
                 if not isinstance(chunk, AgentAnswerChunk):
                     raise RuntimeError("streaming answer returned an invalid chunk")
+                if chunk.done and not received_usage:
+                    received_usage = True
+                    if (
+                        chunk.prompt_tokens is not None
+                        and chunk.completion_tokens is not None
+                    ):
+                        state.token_usage += (
+                            chunk.prompt_tokens + chunk.completion_tokens
+                        )
+                        state.usage_complete = prior_complete
                 if chunk.content:
                     parts.append(chunk.content)
                     self._append_event(
@@ -692,6 +830,18 @@ class AgentRuntime:
                 ):
                     return result
         return None
+
+    def _repeats_failed_call(self, state: AgentState, decision: AgentDecision) -> bool:
+        """Changing a call id or object key order does not constitute a new plan."""
+        failed = {
+            self._tool_call_fingerprint(call)
+            for step in state.steps
+            if correction_reason(step) is not None
+            for call in step.decision.tool_calls
+        }
+        return any(
+            self._tool_call_fingerprint(call) in failed for call in decision.tool_calls
+        )
 
     @staticmethod
     def _last_calculator_result(state: AgentState) -> str | None:
@@ -895,6 +1045,7 @@ class AgentRuntime:
         step_index: int | None = None,
         message: str | None = None,
         decision: AgentDecision | None = None,
+        correction: AgentCorrection | None = None,
         tool_call: ToolCall | None = None,
         tool_result: ToolResult | None = None,
         status: RunStatus | None = None,
@@ -916,6 +1067,7 @@ class AgentRuntime:
             step_index=step_index,
             message=message,
             decision=decision,
+            correction=correction,
             tool_call=tool_call,
             tool_result=tool_result,
             status=status,
@@ -1027,7 +1179,7 @@ class AgentRuntime:
             status=status,
             stop_reason=stop_reason,
             message=error,
-            cumulative_token_usage=state.token_usage,
+            cumulative_token_usage=state.token_usage if state.usage_complete else None,
         )
         result_events = tuple(
             replace(event, sequence=index)

@@ -10,7 +10,29 @@ from app.tools.models import (
     ToolContext as ToolContext,
 )  # re-export (defined in tools layer)
 
-type AgentMessageRole = Literal["user", "assistant", "tool"]
+type AgentMessageRole = Literal["user", "assistant", "tool", "feedback"]
+MAX_CORRECTIONS = 3
+
+
+class CorrectionReason(StrEnum):
+    INVALID_DECISION = "invalid_decision"
+    INVALID_ARGUMENTS = "invalid_tool_arguments"
+    INVALID_CALCULATION = "invalid_calculation"
+    TOOL_NOT_FOUND = "tool_not_found"
+    NO_RELEVANT_CONTEXT = "no_relevant_context"
+
+
+@dataclass(frozen=True)
+class AgentCorrection:
+    """Safe metadata for one additional decision after a correctable step."""
+
+    reason: CorrectionReason
+    attempt: int
+    limit: int
+
+    def __post_init__(self) -> None:
+        if not 1 <= self.attempt <= self.limit <= MAX_CORRECTIONS:
+            raise ValueError("Invalid correction attempt or limit.")
 
 
 class RunStatus(StrEnum):
@@ -38,6 +60,9 @@ class StopReason(StrEnum):
     MODEL_ERROR = "model_error"
     INVALID_DECISION = "invalid_decision"
     TOKEN_BUDGET_EXCEEDED = "token_budget_exceeded"
+    CORRECTION_LIMIT_REACHED = "correction_limit_reached"
+    REPEATED_TOOL_CALL = "repeated_tool_call"
+    TOOL_FAILED = "tool_failed"
 
 
 class AgentEventKind(StrEnum):
@@ -45,6 +70,7 @@ class AgentEventKind(StrEnum):
 
     RUN_STARTED = "run_started"
     STEP_STARTED = "step_started"
+    CORRECTION_STARTED = "correction_started"
     STEP_COMPLETED = "step_completed"
     MODEL_DECISION = "model_decision"
     TOOL_STARTED = "tool_started"
@@ -115,6 +141,7 @@ class AgentStep:
     index: int
     decision: AgentDecision
     tool_results: tuple[ToolResult, ...] = ()
+    correction: AgentCorrection | None = None
 
 
 @dataclass
@@ -127,6 +154,7 @@ class AgentState:
     steps: list[AgentStep] = field(default_factory=list)
     token_usage: int = 0
     request_id: str | None = None
+    usage_complete: bool = True
 
 
 @dataclass(frozen=True)
@@ -145,6 +173,7 @@ class AgentEvent:
     status: RunStatus | None = None
     stop_reason: StopReason | None = None
     cumulative_token_usage: int | None = None
+    correction: AgentCorrection | None = None
 
 
 @dataclass(frozen=True)

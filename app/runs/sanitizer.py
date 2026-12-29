@@ -43,6 +43,11 @@ class DefaultRunTraceSanitizer:
                 event.message,
                 max_chars=self._summary_max_chars,
             )
+        elif event.kind is AgentEventKind.CORRECTION_STARTED and event.correction:
+            correction = event.correction
+            message_summary = (
+                f"{correction.reason.value} ({correction.attempt}/{correction.limit})"
+            )
         elif event.message is not None:
             error_summary = _summarize_text(
                 event.message,
@@ -50,9 +55,10 @@ class DefaultRunTraceSanitizer:
             )
 
         if event.decision is not None:
-            decision_type = (
-                "answer" if event.decision.answer is not None else "tool_call"
-            )
+            if event.decision.answer is not None:
+                decision_type = "answer"
+            else:
+                decision_type = "tool_call" if event.decision.tool_calls else "invalid"
             tool_call_count = len(event.decision.tool_calls)
             token_usage = event.decision.token_usage
 
