@@ -101,7 +101,13 @@ class Execution:
             raise Cancelled
         if self.recheck:
             await self.recheck()
+        if self.cancel_event.is_set():
+            raise Cancelled
         if not await self._store.seal(self.id, self.progress, utcnow()):
+            raise Cancelled
+        # Shutdown can race either awaited operation, even after the row lock
+        # was acquired. No external publication has begun at this point.
+        if self.cancel_event.is_set():
             raise Cancelled
         self.sealed = True
 
@@ -236,12 +242,19 @@ class WorkerPool:
         )
         interrupted = Completion(TaskStatus.FAILED, error=TaskError.INTERRUPTED)
         outcome = interrupted
+        external_cancel: asyncio.CancelledError | None = None
         try:
             if not self._stopping:
                 await control.pulse()
                 outcome = await self._runner(job, control)
-        except (Cancelled, asyncio.CancelledError):
+        except Cancelled:
             outcome = Completion(TaskStatus.CANCELLED)
+        except asyncio.CancelledError as exc:
+            worker = asyncio.current_task()
+            if worker and worker.cancelling():
+                external_cancel = exc
+            elif control.cancel_event.is_set():
+                outcome = Completion(TaskStatus.CANCELLED)
         except Exception as exc:
             code = _failure(exc)
             logger.warning(
@@ -267,3 +280,5 @@ class WorkerPool:
         )
         if saved and self._on_finish:
             await self._on_finish(saved)
+        if external_cancel is not None:
+            raise external_cancel

@@ -183,3 +183,78 @@ async def test_shutdown_interrupts_running_work_and_new_pool_claims_only_pending
         assert calls == [first.id, second.id]
     finally:
         await other.stop()
+
+
+@pytest.mark.parametrize("boundary", ["recheck", "seal"])
+async def test_shutdown_before_publication_never_creates_orphaned_results(
+    boundary: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.tasks.models import TaskProgress
+
+    store = InMemoryTaskRepository()
+    job = await enqueue(store)
+    entered = asyncio.Event()
+    published: list[str] = []
+
+    async def run(item: Task, control: Execution) -> Completion:
+        async def wait_for_shutdown() -> None:
+            entered.set()
+            await control.cancel_event.wait()
+
+        if boundary == "recheck":
+            control.recheck = wait_for_shutdown
+        else:
+            seal = store.seal
+
+            async def delayed_seal(
+                task_id: str, progress: TaskProgress, now: datetime
+            ) -> Task | None:
+                await wait_for_shutdown()
+                return await seal(task_id, progress, now)
+
+            monkeypatch.setattr(store, "seal", delayed_seal)
+        await control.seal()
+        published.append(item.id)
+        return Completion(TaskStatus.COMPLETED, TaskResult(answer="unsafe"))
+
+    pool = WorkerPool(store, run, concurrency=1, poll_seconds=0.02)
+    await pool.start()
+    await asyncio.wait_for(entered.wait(), timeout=2)
+    await asyncio.wait_for(pool.stop(), timeout=2)
+    assert published == []
+    final = await store.get(OWNER, job.id)
+    assert final and final.error_code == TaskError.INTERRUPTED and not final.result
+
+
+async def test_external_worker_cancellation_is_propagated_and_not_a_user_cancel() -> (
+    None
+):
+    store = InMemoryTaskRepository()
+    job = await enqueue(store)
+    entered = asyncio.Event()
+    workers: list[asyncio.Task[object]] = []
+
+    async def run(item: Task, control: Execution) -> Completion:
+        await control.seal()
+        worker = asyncio.current_task()
+        assert worker
+        workers.append(worker)
+        entered.set()
+        await asyncio.Future()
+        raise AssertionError
+
+    pool = WorkerPool(store, run, concurrency=1, poll_seconds=0.02)
+    await pool.start()
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        workers[0].cancel()
+        finished, _ = await asyncio.wait(workers, timeout=0.5)
+        assert finished and workers[0].cancelled()
+        final = await store.get(OWNER, job.id)
+        assert (
+            final
+            and final.status == TaskStatus.FAILED
+            and final.error_code == TaskError.INTERRUPTED
+        )
+    finally:
+        await pool.stop()
