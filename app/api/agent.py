@@ -77,6 +77,7 @@ _MAX_RAG_IDENTIFIER_CHARS = 256
 _MAX_CHUNK_INDEX = 1_000_000
 _MAX_DISTANCE = 2.0
 _TOOL_ERROR_MESSAGES: Mapping[str, str] = {
+    "invalid_calculation": "The calculator could not evaluate this expression.",
     "invalid_tool_arguments": "The tool request was invalid.",
     "tool_permission_denied": "The tool is not permitted for this request.",
     "tool_timeout": "The tool timed out before it could complete.",

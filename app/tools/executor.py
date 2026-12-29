@@ -14,6 +14,7 @@ from app.observability.tracing import (
     set_span_duration_ms,
     set_span_error,
 )
+from app.tools.calculator import CalculationError
 from app.tools.models import (
     JSONValue,
     RiskLevel,
@@ -192,6 +193,13 @@ class ToolExecutor:
                 _EXECUTION_FAILED_MESSAGE,
             )
 
+        if isinstance(raw_output, CalculationError):
+            return self._failure(
+                tool_name,
+                ToolExecutionStatus.INVALID_ARGUMENTS,
+                "invalid_calculation",
+                raw_output.value,
+            )
         try:
             output, truncated = _serialize_and_truncate_output(
                 raw_output, self._output_max_chars, descriptor.output_schema

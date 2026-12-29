@@ -26,6 +26,7 @@ from app.agents.models import (
 from app.agents.protocols import AgentModel, AgentTool, ToolContext
 from app.exceptions.base import QuotaExceededError, QuotaReservationError
 from app.runs.protocols import AgentEventObserver, RunTraceRecorderProtocol
+from app.tools.calculator import CalculationError
 from app.tools.executor import ToolExecutor
 
 _T = TypeVar("_T")
@@ -776,12 +777,14 @@ class AgentRuntime:
                 succeeded=False,
                 error=_TOOL_EXECUTION_ERROR,
             )
+        calculation_failed = isinstance(content, CalculationError)
         safe_content, truncated = self._truncate_tool_output(content)
         return ToolResult(
             call_id=tool_call.call_id,
             name=tool_call.name,
             content=safe_content,
-            succeeded=True,
+            succeeded=not calculation_failed,
+            error="invalid_calculation" if calculation_failed else None,
             truncated=truncated,
         )
 

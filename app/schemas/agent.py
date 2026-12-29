@@ -33,6 +33,7 @@ type AgentRAGErrorCode = Literal[
 ]
 
 type AgentToolErrorCode = Literal[
+    "invalid_calculation",
     "invalid_tool_arguments",
     "tool_permission_denied",
     "tool_timeout",

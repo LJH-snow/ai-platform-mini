@@ -3,6 +3,7 @@ from __future__ import annotations
 import ast
 import math
 from collections.abc import Mapping
+from enum import StrEnum
 
 from app.tools.models import ToolContext
 
@@ -11,8 +12,13 @@ _MAX_AST_NODES = 64
 _MAX_AST_DEPTH = 16
 _MAX_ABSOLUTE_VALUE = 1e100
 _MAX_EXPONENT = 100
-_INVALID_EXPRESSION_MESSAGE = "Calculator error: invalid expression."
-_DIVISION_BY_ZERO_MESSAGE = "Calculator error: division by zero."
+
+
+class CalculationError(StrEnum):
+    """Preserve the direct tool's string contract while signaling invalid input."""
+
+    INVALID_EXPRESSION = "Calculator error: invalid expression."
+    DIVISION_BY_ZERO = "Calculator error: division by zero."
 
 
 class CalculatorTool:
@@ -46,22 +52,22 @@ class CalculatorTool:
         del context
         expression = arguments.get("expression")
         if not isinstance(expression, str):
-            return _INVALID_EXPRESSION_MESSAGE
+            return CalculationError.INVALID_EXPRESSION
         return _evaluate_expression(expression)
 
 
 def _evaluate_expression(expression: str) -> str:
     if not expression.strip() or len(expression) > _MAX_EXPRESSION_LENGTH:
-        return _INVALID_EXPRESSION_MESSAGE
+        return CalculationError.INVALID_EXPRESSION
     try:
         tree = ast.parse(expression, mode="eval")
         value = _evaluate_node(tree.body, depth=0, counter=[0])
     except ZeroDivisionError:
-        return _DIVISION_BY_ZERO_MESSAGE
+        return CalculationError.DIVISION_BY_ZERO
     except (SyntaxError, ValueError, TypeError, OverflowError):
-        return _INVALID_EXPRESSION_MESSAGE
+        return CalculationError.INVALID_EXPRESSION
     if value is None:
-        return _INVALID_EXPRESSION_MESSAGE
+        return CalculationError.INVALID_EXPRESSION
     return _format_number(value)
 
 
