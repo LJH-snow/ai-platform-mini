@@ -73,17 +73,10 @@ def build_task_center() -> TaskCenter:
         request: AgentRunRequest,
         context: RequestContext,
         key: APIKey,
-    ) -> tuple[AgentRunResponse, bool]:
-        response = await publish_agent_segment(
+    ) -> AgentRunResponse:
+        return await publish_agent_segment(
             outcome, request, context, key, approvals, records, None
         )
-        replay = False
-        if records and key.workspace_id:
-            replay = (
-                await records.get_run(response.run_id, owner_scope=key.workspace_id)
-                is not None
-            )
-        return response, replay
 
     runner = TaskRunner(
         provide_api_key_service(),

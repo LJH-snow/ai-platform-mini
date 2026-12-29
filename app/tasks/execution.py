@@ -24,7 +24,7 @@ from app.tasks.worker import Completion, Execution
 
 type Publish = Callable[
     [AgentRunOutcome, AgentRunRequest, RequestContext, APIKey],
-    Awaitable[tuple[AgentRunResponse, bool]],
+    Awaitable[AgentRunResponse],
 ]
 
 
@@ -115,9 +115,10 @@ class TaskRunner:
             if outcome.result.status == RunStatus.CANCELLED:
                 return Completion(TaskStatus.CANCELLED)
             await control.seal()
-            response, replay = await self._publish(outcome, request, context, key)
+            response = await self._publish(outcome, request, context, key)
             return Completion(
-                TaskStatus(response.status.value), agent_result(response, replay)
+                TaskStatus(response.status.value),
+                agent_result(response, response.replay_available),
             )
 
         report = await self._comparisons.run(

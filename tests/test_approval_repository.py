@@ -357,11 +357,18 @@ async def test_close_waiting_changes_only_the_current_workspace_checkpoint() -> 
                         stop_reason="approval_required",
                         started_at=_NOW,
                         duration_ms=21.5,
+                        total_tokens=15,
                         payload={
                             **waiting,
                             "run_id": item.run_id,
                             "approval_id": item.id,
                             "duration_ms": 21.5,
+                            "usage": {
+                                "prompt_tokens": 10,
+                                "completion_tokens": 5,
+                                "total_tokens": 15,
+                                "estimated": False,
+                            },
                             "agent_id": "agent",
                             "events": [
                                 {
@@ -398,6 +405,13 @@ async def test_close_waiting_changes_only_the_current_workspace_checkpoint() -> 
                 == datetime.fromisoformat(str(row.payload["completed_at"]))
             )
             assert row.duration_ms == row.payload["duration_ms"] == 21.5
+            usage = row.payload["usage"]
+            assert isinstance(usage, dict)
+            if reason == StopReason.APPROVAL_FAILED:
+                assert row.total_tokens is None and usage["total_tokens"] is None
+                assert usage["estimated"] is True
+            else:
+                assert row.total_tokens == usage["total_tokens"] == 15
             assert row.payload.get("approval_id") is None
             assert row.payload["agent_id"] == "agent"
             events = row.payload["events"]

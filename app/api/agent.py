@@ -355,7 +355,7 @@ async def publish_agent_segment(
 ) -> AgentRunResponse:
     """Publish a pause only after saving its run, and persist a turn once."""
     response = _to_response(outcome, thread_id=request.thread_id)
-    await _persist_agent_run(
+    response.replay_available = await _persist_agent_run(
         records, response, request, context, api_key, outcome.model
     )
     if outcome.checkpoint is not None:
@@ -364,7 +364,11 @@ async def publish_agent_segment(
         try:
             await approvals.enqueue(outcome.checkpoint, api_key)
         except Exception:
-            if records is not None and api_key.workspace_id:
+            if (
+                response.replay_available
+                and records is not None
+                and api_key.workspace_id
+            ):
                 await records.close_waiting(
                     api_key.workspace_id,
                     response.run_id,
@@ -393,9 +397,9 @@ async def _persist_agent_run(
     model: str | None = None,
     definition_service: AgentDefinitionService | None = None,
     prompt_registry: PromptRegistryService | None = None,
-) -> None:
+) -> bool:
     if record_service is None:
-        return
+        return False
     try:
         # Resolve the Agent definition audit trail before persisting
         # (roadmap B5: record prompt name/version in the audit payload).
@@ -442,11 +446,15 @@ async def _persist_agent_run(
             prompt_ref=prompt_ref,
             prompt_version=prompt_version,
         )
-    except Exception:
+        return True
+    except Exception as exc:
         # Audit persistence must never break the model response.
-        logger.exception(
-            "Failed to persist Agent Run record run_id=%s", response.run_id
+        logger.error(
+            "Failed to persist Agent Run record run_id=%s error=%s",
+            response.run_id,
+            type(exc).__name__,
         )
+        return False
 
 
 def _serialize_sse(event: AgentStreamEvent) -> str:

@@ -31,6 +31,7 @@ class _SavedResume(ResumeResult):
     step_count: int = 0
     correction_count: int = 0
     answer_truncated: bool = False
+    replay_available: bool | None = None
     completed_at: datetime | None = None
 
 
@@ -180,7 +181,11 @@ class TaskCenter:
             if response.completed_at:
                 timestamp = response.completed_at
             result = agent_result(
-                response, prior.replay_available, clipped=response.answer_truncated
+                response,
+                response.replay_available
+                if response.replay_available is not None
+                else prior.replay_available,
+                clipped=response.answer_truncated,
             )
             status = TaskStatus(response.status.value)
             progress = TaskProgress(

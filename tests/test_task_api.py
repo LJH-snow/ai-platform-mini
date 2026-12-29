@@ -704,3 +704,51 @@ def test_waiting_page_uses_one_scoped_query_and_handles_expiry(
     expired = session.wait(job["id"], "stopped")
     assert expired["result"]["stop_reason"] == "approval_expired"
     assert expired["result"]["total_tokens"] == 15 and len(session.provider.calls) == 2
+
+
+@pytest.fixture
+def missing_history(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    from functools import lru_cache
+
+    reads: list[str] = []
+
+    class OfflineHistory:
+        async def save(self, *args: object, **kwargs: object) -> None:
+            raise RuntimeError("PRIVATE_RECORD_DETAIL")
+
+        async def get_run(self, run_id: str, *, owner_scope: str) -> None:
+            reads.append(run_id)
+            raise RuntimeError("PRIVATE_RECORD_DETAIL")
+
+    monkeypatch.setattr(
+        container, "provide_agent_run_record_service", lru_cache()(OfflineHistory)
+    )
+    return reads
+
+
+@pytest.mark.parametrize(
+    ("message", "status"), [("test", "completed"), ("演示人工审批", "waiting_approval")]
+)
+def test_missing_replay_does_not_lose_an_answer_or_approval(
+    missing_history: list[str],
+    session: Session,
+    message: str,
+    status: str,
+) -> None:
+    job = session.submit(message)
+    deadline = time.monotonic() + 3
+    while True:
+        task = session.http.get(f"{TASKS}/{job['id']}", headers=session.headers).json()
+        if task["status"] not in ("queued", "running", "finalizing"):
+            break
+        assert time.monotonic() < deadline
+        time.sleep(0.01)
+    assert task["status"] == status
+    assert task["result"]["replay_available"] is False and not missing_history
+    if status == "completed":
+        assert task["result"]["answer"]
+    else:
+        approval = task["result"]["approval_id"]
+        assert session.http.get(
+            f"{APPROVALS}/{approval}", headers=session.headers
+        ).is_success

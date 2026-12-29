@@ -194,6 +194,7 @@ class AgentRunResponse(BaseModel):
 
     run_id: str
     last_step_index: int = Field(default=0, exclude=True)
+    replay_available: bool = Field(default=False, exclude=True)
     approval_id: str | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

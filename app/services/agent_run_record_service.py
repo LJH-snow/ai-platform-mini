@@ -25,6 +25,7 @@ from app.schemas.agent import (
     AgentEventSummary,
     AgentRunRequest,
     AgentRunResponse,
+    AgentUsage,
 )
 
 
@@ -138,6 +139,11 @@ class AgentRunRecordService:
             row.completed_at = at
             payload = dict(row.payload)
             payload.pop("approval_id", None)
+            if reason == StopReason.APPROVAL_FAILED:
+                # Continuation may have incurred additional charges before it
+                # failed. Preserve ledger entries, but don't show a partial sum.
+                row.total_tokens = None
+                payload["usage"] = AgentUsage(estimated=True).model_dump(mode="json")
             payload.update(
                 status=status.value,
                 stop_reason=reason.value,

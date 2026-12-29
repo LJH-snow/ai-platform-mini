@@ -341,6 +341,7 @@ class ApprovalService:
                 "stop_reason": response.stop_reason.value,
                 "answer": answer,
                 "answer_truncated": truncated,
+                "replay_available": response.replay_available,
                 "completed_at": response.completed_at.isoformat()
                 if response.completed_at
                 else None,
