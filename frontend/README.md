@@ -23,6 +23,9 @@
 
 ### Agent Trace 与状态
 
+- 仅在 Agent Run 模式下显示「自动纠错」。默认关闭，最多选择 3 次。运行中和等待审批时不能修改本次策略，手动重试沿用原请求的设置。演示见[Agent 自我纠错](../README.md#agent-自我纠错)。
+- `correction_started` 的次数、上限和原因通过校验后展示在新步骤中。工作台只预览简短的计算式，回放可查看公开工具摘要。未执行的计划不算作工具调用。
+- 步骤失败与整次运行的状态分别展示。流式回答若最终超出预算，工作台会显示停止说明。缺少终态累计用量时保留未知状态，不沿用中间值。
 - 展示后端真实 `run_id`、`status`、`stop_reason`、`steps`、`events` 和 `usage`；后端没有返回 Run ID 时不生成替代值。
 - Agent SSE 可展示后端真实累计 Token；只有同步 JSON 提供 `prompt_tokens`/`completion_tokens` 分项时才展示分项，不补造缺失数据。
 - 支持 `completed`、`stopped`、`failed`、`cancelled` 和 `timed_out` 等后端终态，并展示前端同步请求的运行中状态。

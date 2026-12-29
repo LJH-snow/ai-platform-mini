@@ -1,6 +1,7 @@
 # Agent SSE 事件契约
 
 > 阶段 6，2026-08-05。M21 于 2026-12-19 增加工具审批暂停语义。
+> M22 于 2026-12-29 增加可选纠错和流式回答用量结算。
 
 ## 范围
 
@@ -33,6 +34,8 @@ data: <one JSON object>
 | `request_id` | Middleware 生成的 Request ID；可能为 `null` |
 | `sequence` | Runtime 事件序号；事件在 Observer 和 SSE 中按 FIFO 顺序发送 |
 | `step_index` | 1 起始的 Step 序号；仅 Step/Tool/Answer 相关事件提供 |
+| `correction` | 仅 `correction_started` 提供，由 `reason`、`attempt`、`limit` 组成 |
+| `cumulative_token_usage` | 运行开始以来已知的 Token 累计用量。终态缺少此字段表示总量未知 |
 | `call_id` | 模型真实 Tool Call ID；仅 Tool 事件提供 |
 | `tool_name` | 真实工具名；不包含原始工具参数 |
 | `decision_kind` | `step_planned` 的安全决策类型：`final_answer`、`tool_call` 或 `invalid` |
@@ -67,10 +70,39 @@ POST 请求完成。批准后的结果沿用 `run_id`，原 SSE 不重开。
 拒绝、过期和恢复失败在历史中分别以 `approval_rejected`、`approval_expired`、
 `approval_failed` 标记。审核用的参数预览只出现在具备权限的审批详情中。
 
+## 纠错与重新规划（M22）
+
+同步和流式请求的 `max_corrections` 是 0 到 3 的整数，默认 0 关闭。
+只有明确可修正的失败才产生纠错事件。该事件属于新的一步，发生在 `step_started`
+之后、下一次模型决策之前。同步响应和运行历史中对应的 `kind` 为 `correction_started`。
+
+```text
+event: correction_started
+data: {"event":"correction_started","run_id":"demo","sequence":8,"occurred_at":"2026-12-29T12:00:00Z","step_index":2,"correction":{"reason":"invalid_calculation","attempt":1,"limit":2},"cumulative_token_usage":15}
+
+```
+
+- `reason` 仅允许 `invalid_decision`、`invalid_tool_arguments`、`tool_not_found`、
+  `invalid_calculation` 和 `no_relevant_context`。知识库查询无效归入参数错误。
+  服务异常、权限拒绝、空库和截断结果不会发起纠错。
+- `1 <= attempt <= limit <= 3`，并且 `attempt < step_index`。新决策占用原步数和预算，
+  不延长超时时间。人工审批的等待时间沿用 M21 规则，恢复同一步不再发起纠错。
+- 事件只说明开始了纠错。等待新决策时可能被取消或超时，届时不会出现 `step_planned`。
+  客户端不得据此推断调用已经发生，或在日志和回放里加入原始模型输出、反馈提示或内部推理。
+- 相同工具和失败参数在执行前被拦截，`run_stopped` 给出 `repeated_tool_call`。
+  该步骤有计划，没有工具执行事件。再次出现可纠正错误但次数已用完时返回
+  `correction_limit_reached`。不可重试的工具执行失败返回 `tool_failed`。
+  若步数、截止时间或 Token 先耗尽，保留这些原有终态。
+- 决策和流式回答分别计入实际用量。决策恰好用尽预算时，可通过 `assistant_message`
+  返回已验证的最终答案，不再发起额外流式调用。纠错决策恰好用尽预算且仍需执行工具时，
+  在执行前以 `token_budget_exceeded` 停止。流式回答结束后若总量超出预算，
+  客户端用停止说明替换未完成的回答片段。终态未上报累计用量时，前端清除部分用量，
+  账本分别保留各次调用已确认的输入和输出 Token。
+
 ## 事件生命周期
 
 在正常执行中，顺序是 `run_started`，随后每个 Step 的
-`step_started`、`step_planned`、零个或多个 Tool 事件、`step_completed`，必要时在 Step 之间继续
+`step_started`、可选的 `correction_started`、`step_planned`、零个或多个 Tool 事件、`step_completed`，必要时在 Step 之间继续
 下一个 Step；final answer 流会按 Runtime `sequence` 发送零个或多个 `answer_delta`，并在
 Runtime 累计完整答案后结束；非 streaming/legacy 路径可以发送一次完整的
 `assistant_message`。如果 Runtime 直接以工具结果完成（例如 calculator 捷径或最大步数回退）
@@ -82,12 +114,13 @@ Runtime 累计完整答案后结束；非 streaming/legacy 路径可以发送一
 | --- | --- |
 | `run_started` | Runtime 开始；有 `run_id`、`thread_id`、`request_id`、`sequence` |
 | `step_started` | Runtime 开始一个真实 Step；有 `step_index` |
+| `correction_started` | 在上一步出现可纠正错误后，提供新步骤的纠错原因、序号和上限 |
 | `step_planned` | `MODEL_DECISION` 的安全投影；有 `step_index`、`decision_kind`、`tool_names`、`tool_count` 和有限 `summary`，不含模型原始决策或思维链 |
 | `tool_started` | Runtime 开始真实工具调用；有 `step_index`、`call_id`、`tool_name`、`argument_count` 和安全 `input_summary` |
 | `rag_started` | `knowledge_search` 的 `tool_started` 安全投影；`rag.status` 为 `loading`，来源为空 |
 | `tool_completed` | 真实工具成功完成；有 Tool 关联字段、`succeeded: true`、安全 `output_summary` 和有界 `result_chars` |
 | `tool_failed` | 真实工具失败；有安全 `error_code`，不含原始错误详情或原始输出 |
-| `step_completed` | Runtime 完成真实 Step；有 `step_index` |
+| `step_completed` | 步骤收尾。中断或受控停止时通过 `status` 说明实际状态，不能一律显示为成功 |
 | `answer_delta` | 显式 Agent final-answer `ChatService.chat_stream()` provider chunk 提供的真实文本增量；按 `sequence` 顺序发送，不暴露模型 JSON，不补造 Token 数或 usage |
 | `assistant_message` | legacy/非 streaming 兼容事件，携带一次完整真实回答；前端不得将其拆成伪造增量 |
 | `run_completed` | `status=completed` 的真实终止事件 |

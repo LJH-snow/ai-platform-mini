@@ -12,6 +12,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
 - [架构总览](#架构总览)
 - [核心能力](#核心能力)
 - [Agent 人工审批](#agent-人工审批)
+- [Agent 自我纠错](#agent-自我纠错)
 - [Prompt 版本对比评测](#prompt-版本对比评测)
 - [前端平台](#前端平台)
 - [快速开始](#快速开始)
@@ -60,7 +61,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
   计费计划、审计日志；RAG 文档按租户隔离；Prompt、原始 Tool payload、Provider
   响应和敏感信息不公开。
 - 公开认证端点按 IP 限流（默认 20 次/分钟，可通过环境变量调整或关闭）。
-- **工程质量**：后端 109 个测试文件、1332 个测试用例（默认 1267 通过、65 个
+- **工程质量**：后端 111 个测试文件、1401 个测试用例（默认 1335 通过、66 个
   PostgreSQL 集成用例按需启用）+ 前端 Vitest/Playwright/a11y 门禁、真实浏览器
   验证、失败/超时/断连回归、多 Python 版本 CI 和 Code Review 记录。
 
@@ -247,6 +248,41 @@ trace + metrics"]
   后台每 30 秒检查到期请求。若进程中断导致记录处于执行中超过 5 分钟，
   后台将其标为失败并禁止重放。外部操作可能已经生效，应先核实工具端状态。
 
+### Agent 自我纠错
+
+在 **对话工作台 → Agent Run 模式** 选择「自动纠错」。默认关闭，开启后每次运行
+最多纠错 1 至 3 次。模型会收到一条针对上一步失败原因的简短提示，重新选择工具、
+修改参数或直接说明限制。纠错需要额外的模型调用，每次占用原运行的一步。
+
+**体验一次纠错**
+
+1. 用 `LLM_PROVIDER=mock` 启动后端，在工作台将自动纠错设为「最多 2 次」。
+2. 输入 `演示自动纠错` 并运行。模拟模型先向真实计算器提交 `6 × 7`，收到计算失败
+   提示后改为 `6 * 7`。计算器返回 `42` 后，模型才给出答案。
+3. 查看时间线中的失败步骤和「自动纠错 1/2」，点击「回放」核对两次实际调用。
+   在模拟模型下，同步请求记 45 个 Token，流式请求另含回答生成，共 60 个。
+
+同步 `POST /api/v1/agent/runs` 和流式 `POST /api/v1/agent/runs/stream`
+接受相同的可选整数参数 `max_corrections`。省略或设为 `0` 关闭纠错，
+超出 0 至 3 的范围或传入字符串、浮点数、布尔值会返回 HTTP 422。
+
+```json
+{"message":"演示自动纠错","max_corrections":2,"max_steps":4,"token_budget":8192}
+```
+
+| 运行中发生的情况 | 处理方式 |
+| --- | --- |
+| 决策格式无效、工具不存在、参数不匹配、计算表达式无效 | 提示模型重新决策。计算错误不会作为成功结果缓存或直接返回 |
+| 知识库检索无匹配或查询无效 | 允许修改查询。空库、检索服务异常和截断结果不会触发查询纠错 |
+| 重复提交已失败的工具和相同参数 | 在执行前停止，返回 `repeated_tool_call`，更换调用 ID 或调整对象键顺序无效 |
+| 再次失败且已用完纠错次数 | 返回 `correction_limit_reached`。若下一步开始前已用完步数或 Token，优先返回对应的预算终态 |
+| 权限不足、工具超时或执行结果不确定 | 停止纠错，工具失败可返回 `tool_failed`。取消、运行超时及配额限制仍按原规则处理 |
+
+纠错沿用同一个 `run_id`、工作空间、工具权限、总步数、有效运行时间和 Token 预算。
+重新规划的中高风险操作仍须[人工审批](#agent-人工审批)，批准后继续累计已用次数与用量。
+提示仅供下一次决策使用。会话不写入纠错提示，回放事件只提供原因代码、当前次数和上限。
+自动评测及多 Agent 子任务默认不启用此功能。实际模型能否给出有效修正取决于模型本身。
+
 ### RAG 检索增强与安全
 
 - 文档管线：Parser 工厂按扩展名路由
@@ -404,7 +440,7 @@ trace + metrics"]
 托管（同源代理 API，无 CORS 问题）。导航包含：
 
 - **平台概览**：Provider / Agent Runtime / RAG 真实状态
-- **对话工作台**：普通 Chat SSE（不执行工具调用）
+- **对话工作台**支持普通 Chat SSE、Agent Run、可选自动纠错和运行回放
 - **PDF 工作流**：上传 PDF → 人工审批 → 报告生成；历史任务查看、显式反馈、
   回退到当前任务
 - **知识库**：文档上传（6 种格式）、任务状态、文档列表/删除/预览、
@@ -731,12 +767,16 @@ GitHub Actions（`.github/workflows/ci.yml`）4 个 job：
 读取结果。若再次暂停，使用新的 `result.approval_id` 进入下一次审批。
 
 `POST /api/v1/agent/runs/stream` 按 `run_id`/`sequence` 发布真实事件：
-`run_started`、`step_planned`（`MODEL_DECISION` 安全投影）、
-`tool_started`/`tool_completed`、`rag_started`、`answer_delta`、终止事件
+`run_started`、可选的 `correction_started`、`step_planned`（`MODEL_DECISION` 安全投影）、
+`tool_started`/`tool_completed`/`tool_failed`、`rag_started`、`answer_delta`、终止事件
 （`run_completed`/`run_stopped`/`run_cancelled`/`run_timed_out`/
 `run_failed`）与可选的 `cumulative_token_usage`。
 
 - 事件不公开原始 Tool payload、Prompt、Provider 响应或模型内部推理
+- `correction_started` 在纠错步骤发起模型决策前发送，包含 `correction.reason`、
+  `attempt` 和 `limit`。同步结果及历史回放中对应 `events[].kind` 同名事件
+- 终态累计用量包含模型上报的流式回答用量。缺失总量时不可将前一步用量当成最终值
+- 用量账本会分别累加每次调用已上报的输入和输出 Token。后续缺报某一项不会清空先前的已知用量
 - Tool 事件只公开有限的 `argument_count`、`input_summary`、
   `output_summary` 和 `result_chars`；calculator 的 expression/result 经过
   长度限制与敏感信息清洗
@@ -1026,7 +1066,7 @@ frontend/
 
 scripts/             # ingest / evaluate_rag / demo / 回填脚本
 docs/                # 路线图、设计文档、开发日志
-tests/               # 后端测试（109 个文件、1332 个用例）
+tests/               # 后端测试（111 个文件、1401 个用例）
 ```
 
 ## 设计原则
@@ -1167,3 +1207,5 @@ Sprint 1–M2 的逐条交付、学习总结与 Code Review 沉淀见
     退步分析和工作空间历史。详见[使用说明](#prompt-版本对比评测)。
 28. **Sprint M21 Agent 人工审批**支持工具执行前暂停、单次授权、拒绝、过期和跨重启恢复。
     入口与权限见[Agent 人工审批](#agent-人工审批)。
+29. **Sprint M22 Agent 自我纠错**支持按失败原因重新决策、拦截重复调用、按原预算续跑
+    并回放纠错步骤。演示和停止条件见[Agent 自我纠错](#agent-自我纠错)。
