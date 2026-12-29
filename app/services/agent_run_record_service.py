@@ -8,7 +8,13 @@ from typing import Any
 from sqlalchemy import and_, desc, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.agents.models import AgentEventKind, RunStatus, StopReason
+from app.agents.models import (
+    MAX_CORRECTIONS,
+    AgentEventKind,
+    CorrectionReason,
+    RunStatus,
+    StopReason,
+)
 from app.auth.models import APIKey
 from app.core.context import RequestContext
 from app.db.models import AgentRunRecordTable
@@ -319,13 +325,7 @@ def project_run_response(
         events = response.get("events")
         if isinstance(events, list):
             projected_response["events"] = [
-                {
-                    key: value
-                    for key, value in event.items()
-                    if key in AgentEventSummary.model_fields
-                }
-                for event in events
-                if isinstance(event, dict)
+                _project_event(event) for event in events if isinstance(event, dict)
             ]
         steps = response.get("steps")
         if isinstance(steps, list):
@@ -346,6 +346,29 @@ def project_run_response(
         total_tokens=_optional_int(payload.get("total_tokens")),
         response=projected_response,
     )
+
+
+def _project_event(event: dict[str, object]) -> dict[str, object]:
+    safe = {
+        key: value
+        for key, value in event.items()
+        if key in AgentEventSummary.model_fields and key != "correction"
+    }
+    correction = event.get("correction")
+    if event.get("kind") == AgentEventKind.CORRECTION_STARTED and isinstance(
+        correction, dict
+    ):
+        attempt, limit = correction.get("attempt"), correction.get("limit")
+        reason = correction.get("reason")
+        if (
+            type(attempt) is int
+            and type(limit) is int
+            and 1 <= attempt <= limit <= MAX_CORRECTIONS
+            and isinstance(reason, str)
+            and reason in CorrectionReason
+        ):
+            safe["correction"] = {"attempt": attempt, "limit": limit, "reason": reason}
+    return safe
 
 
 def _project_step(step: dict[str, object]) -> dict[str, object]:

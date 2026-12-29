@@ -322,6 +322,8 @@ async def test_inflight_correction_honors_timeout_and_cancellation(
     )
     assert sum(e.kind == "correction_started" for e in result.events) == 1
     assert sum(e.kind == AgentEventKind.RUN_STOPPED for e in result.events) == 1
+    assert result.token_usage == 1
+    assert result.events[-1].cumulative_token_usage is None
 
 
 @pytest.mark.parametrize(

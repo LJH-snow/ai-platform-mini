@@ -280,11 +280,17 @@ class AgentRuntime:
                             stop = self._check_stop(effective_deadline, cancel_event)
                             if stop is not None:
                                 raise _RuntimeStop(stop)
-                        decision = await self._await_controlled(
-                            self._model.decide(model_state),
-                            effective_deadline=effective_deadline,
-                            cancel_event=cancel_event,
-                        )
+                        try:
+                            decision = await self._await_controlled(
+                                self._model.decide(model_state),
+                                effective_deadline=effective_deadline,
+                                cancel_event=cancel_event,
+                            )
+                        except (_RuntimeStop, asyncio.CancelledError):
+                            # Retain known charges without reporting them as the
+                            # total for a decision whose usage never arrived.
+                            state.usage_complete = False
+                            raise
                 except _RuntimeStop as stop:
                     return self._finish(
                         recorder=recorder,

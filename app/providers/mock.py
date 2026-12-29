@@ -4,6 +4,49 @@ from typing import Any
 _AGENT_PROTOCOL_MARKER = "decision model"
 _MOCK_FINAL_ANSWER = "这是 Mock Provider 的最终回答。"
 _MOCK_CHAT_TEXT = "Hello from Mock Provider"
+_CORRECTION_TASK = "user: 演示自动纠错"
+_CORRECTION_ANSWER = "已修正计算式，6 × 7 = 42。"
+_CORRECTION_FAILED = "计算式无效，未得到结果。"
+
+
+def _agent_state(payload: dict[str, object]) -> str:
+    messages = payload.get("messages")
+    if (
+        not isinstance(messages, list)
+        or not messages
+        or not isinstance(messages[-1], dict)
+    ):
+        return ""
+    text = str(messages[-1].get("content", ""))
+    state = text.rpartition("Agent state:\n")[2]
+    return state.partition("\n\nWrite the final answer")[0]
+
+
+def _demo_decision(state: str) -> str:
+    """Use fixed tool inputs and wait for a real tool result before answering."""
+    if state == "user: 演示人工审批":
+        return (
+            '{"type":"tool_call","call_id":"demo-calculation",'
+            '"name":"code_executor","arguments":{"code":"sum([2, 3, 5])"}}'
+        )
+    if state == "user: 演示人工审批\ntool: 10":
+        return '{"type":"final_answer","answer":"已执行获批计算，结果为 10。"}'
+    if state == _CORRECTION_TASK:
+        return (
+            '{"type":"tool_call","call_id":"demo-original",'
+            '"name":"calculator","arguments":{"expression":"6 × 7"}}'
+        )
+    answer = _MOCK_FINAL_ANSWER
+    if state.startswith(_CORRECTION_TASK + "\ntool:"):
+        if "\nfeedback:" in state:
+            return (
+                '{"type":"tool_call","call_id":"demo-corrected",'
+                '"name":"calculator","arguments":{"expression":"6 * 7"}}'
+            )
+        answer = (
+            _CORRECTION_ANSWER if state.endswith("\ntool: 42") else _CORRECTION_FAILED
+        )
+    return f'{{"type":"final_answer","answer":"{answer}"}}'
 
 
 class MockProvider:
@@ -30,25 +73,10 @@ class MockProvider:
 
     async def chat(self, payload: dict[str, Any]) -> dict[str, Any]:
         content = (
-            f'{{"type":"final_answer","answer":"{_MOCK_FINAL_ANSWER}"}}'
+            _demo_decision(_agent_state(payload))
             if self._is_agent_decision(payload)
             else _MOCK_CHAT_TEXT
         )
-        # A deterministic interactive scenario; never run text supplied by a user.
-        messages = payload.get("messages")
-        if self._is_agent_decision(payload) and isinstance(messages, list) and messages:
-            latest = messages[-1]
-            if isinstance(latest, dict):
-                state = str(latest.get("content", "")).partition("Agent state:\n")[2]
-                if state == "user: 演示人工审批":
-                    content = (
-                        '{"type":"tool_call","call_id":"demo-calculation",'
-                        '"name":"code_executor","arguments":{"code":"sum([2, 3, 5])"}}'
-                    )
-                elif state == "user: 演示人工审批\ntool: 10":
-                    content = (
-                        '{"type":"final_answer","answer":"已执行获批计算，结果为 10。"}'
-                    )
         return {
             "model": payload.get("model", self._default_model),
             "created_at": "2026-08-02T00:00:00Z",
@@ -69,7 +97,15 @@ class MockProvider:
         self, payload: dict[str, Any]
     ) -> AsyncIterator[dict[str, Any]]:
         if self._is_agent_decision(payload):
-            tokens = [_MOCK_FINAL_ANSWER]
+            state = _agent_state(payload)
+            if state.startswith(_CORRECTION_TASK + "\ntool:"):
+                tokens = [
+                    _CORRECTION_ANSWER
+                    if state.endswith("\ntool: 42")
+                    else _CORRECTION_FAILED
+                ]
+            else:
+                tokens = [_MOCK_FINAL_ANSWER]
         else:
             tokens = ["Hello ", "from ", "Mock ", "Provider"]
         for token in tokens:

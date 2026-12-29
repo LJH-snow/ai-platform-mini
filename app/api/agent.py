@@ -56,6 +56,7 @@ from app.schemas.agent import (
     AgentRunResponse,
     AgentStepSummary,
     AgentStreamEvent,
+    AgentStreamEventName,
     AgentToolCallSummary,
     AgentToolErrorCode,
     AgentUsage,
@@ -520,26 +521,8 @@ def _to_stream_event(
             output_summary = _public_tool_output_summary(tool_call, result, rag=rag)
 
     return AgentStreamEvent(
-        event=cast(
-            Literal[
-                "run_started",
-                "step_started",
-                "step_planned",
-                "step_completed",
-                "tool_started",
-                "rag_started",
-                "tool_completed",
-                "tool_failed",
-                "answer_delta",
-                "assistant_message",
-                "run_completed",
-                "run_failed",
-                "run_timed_out",
-                "run_cancelled",
-                "run_stopped",
-            ],
-            name,
-        ),
+        event=cast(AgentStreamEventName, name),
+        correction=event.correction,
         run_id=event.run_id,
         thread_id=thread_id,
         request_id=request_id,
@@ -756,6 +739,7 @@ def _to_response(
         events=[
             AgentEventSummary(
                 kind=event.kind.value,
+                correction=event.correction,
                 occurred_at=event.occurred_at,
                 step_index=event.step_index,
                 status=event.status,
@@ -810,6 +794,13 @@ def _to_tool_call_summaries(
     step: AgentStep, events: tuple[AgentEvent, ...]
 ) -> list[AgentToolCallSummary] | None:
     if not step.decision.tool_calls:
+        return None
+    if (
+        not step.tool_results
+        and events
+        and events[-1].stop_reason == StopReason.REPEATED_TOOL_CALL
+    ):
+        # A blocked decision was planned, but no tool ran in this step.
         return None
 
     results_by_call_id = {result.call_id: result for result in step.tool_results}

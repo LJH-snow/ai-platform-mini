@@ -26,6 +26,7 @@ from app.agents import (
     ToolCall,
 )
 from app.agents.runtime import AGENT_QUOTA_FAILURE
+from app.api.redaction import sanitize_public_text
 from app.approvals.checkpoint import (
     AgentCheckpoint,
     ApprovedToolExecutor,
@@ -62,7 +63,12 @@ from app.quota.lifecycle import ReservationLifecycle
 from app.quota.service import QuotaService
 from app.quota.token_estimator import estimate_prompt_tokens
 from app.runs.protocols import AgentEventObserver, RunTraceRecorderFactory
-from app.schemas.agent import MAX_AGENT_MAX_STEPS, AgentRunRequest
+from app.schemas.agent import (
+    MAX_AGENT_MAX_STEPS,
+    MAX_TOOL_ARGUMENTS,
+    MAX_TOOL_IDENTIFIER_LENGTH,
+    AgentRunRequest,
+)
 from app.schemas.chat import ChatMessage, ChatRequest, ChatResponse
 from app.services.chat_service import ChatService
 from app.tools import (
@@ -254,7 +260,7 @@ class _ChatServiceAgentModel:
         try:
             decision = self._parse_decision(response.message.content)
         except ValueError:
-            if self._evaluation is None:
+            if self._evaluation is None and not self._request.max_corrections:
                 raise
             # A response with neither a valid answer nor a valid call is an
             # invalid decision, not a provider outage. Preserve reported usage.
@@ -437,7 +443,10 @@ class _ChatServiceAgentModel:
     def _parse_decision(content: str) -> AgentDecision:
         try:
             decoded = json.loads(content)
-        except json.JSONDecodeError as exc:
+            # Python's decoder accepts non-finite numbers and lone surrogates.
+            # Verify wire/storage compatibility before any tool side effects.
+            json.dumps(decoded, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        except (ValueError, RecursionError) as exc:
             raise ValueError("model decision was not valid JSON") from exc
 
         if not isinstance(decoded, dict):
@@ -460,6 +469,14 @@ class _ChatServiceAgentModel:
                 raise ValueError("tool_call decision requires a tool name")
             if not isinstance(arguments, dict):
                 raise ValueError("tool_call arguments must be a JSON object")
+            if (
+                len(call_id) > MAX_TOOL_IDENTIFIER_LENGTH
+                or len(name) > MAX_TOOL_IDENTIFIER_LENGTH
+                or len(arguments) > MAX_TOOL_ARGUMENTS
+            ):
+                raise ValueError("tool_call exceeds the protocol limits")
+            if any(sanitize_public_text(item) != item for item in (call_id, name)):
+                raise ValueError("tool_call identifiers cannot contain private data")
             safe_arguments = cast(Mapping[str, object], arguments)
             return AgentDecision(
                 tool_calls=(
@@ -923,6 +940,8 @@ class AgentService:
                 runtime_kwargs: dict[str, object] = {
                     "tool_context_metadata": {"owner_key_hash": owner_key_hash}
                 }
+                if request.max_corrections:
+                    runtime_kwargs["max_corrections"] = request.max_corrections
                 if interactive:
 
                     def needs_review(call: ToolCall) -> bool:
@@ -1000,9 +1019,9 @@ class AgentService:
         prompt_tokens = model.prompt_tokens
         completion_tokens = model.completion_tokens
         active_ms = elapsed_ms + prior_ms
+        if model.has_unanswered_decision:
+            prompt_tokens = completion_tokens = None
         if resume is not None:
-            if model.has_unanswered_decision:
-                prompt_tokens = completion_tokens = None
             if prompt_tokens is not None:
                 prompt_tokens += resume.prompt_tokens
             if completion_tokens is not None:

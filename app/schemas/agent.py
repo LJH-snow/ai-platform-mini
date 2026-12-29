@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from app.agents.models import RunStatus, StopReason
+from app.agents.models import MAX_CORRECTIONS, AgentCorrection, RunStatus, StopReason
 from app.schemas.chat import ChatMessage
 
 type AgentRAGStatus = Literal[
@@ -48,6 +48,8 @@ DEFAULT_AGENT_TIMEOUT_SECONDS = 60.0
 MAX_AGENT_TIMEOUT_SECONDS = 120.0
 DEFAULT_AGENT_TOKEN_BUDGET = 8192
 MAX_AGENT_TOKEN_BUDGET = 16384
+MAX_TOOL_IDENTIFIER_LENGTH = 128
+MAX_TOOL_ARGUMENTS = 128
 
 
 class AgentRunRequest(BaseModel):
@@ -76,6 +78,13 @@ class AgentRunRequest(BaseModel):
     history: list[ChatMessage] = Field(default_factory=list)
     max_steps: int = Field(
         default=DEFAULT_AGENT_MAX_STEPS, ge=1, le=MAX_AGENT_MAX_STEPS
+    )
+    max_corrections: int = Field(
+        default=0,
+        strict=True,
+        ge=0,
+        le=MAX_CORRECTIONS,
+        description="Corrective decisions within the run's original limits.",
     )
     timeout_seconds: float = Field(
         default=DEFAULT_AGENT_TIMEOUT_SECONDS,
@@ -121,15 +130,15 @@ class AgentRAGToolSummary(BaseModel):
 class AgentToolCallSummary(BaseModel):
     """Safe summary of one tool call without raw tool payloads."""
 
-    call_id: str = Field(max_length=128)
-    name: str = Field(max_length=128)
+    call_id: str = Field(max_length=MAX_TOOL_IDENTIFIER_LENGTH)
+    name: str = Field(max_length=MAX_TOOL_IDENTIFIER_LENGTH)
     succeeded: bool | None = None
     truncated: bool | None = None
     cached: bool = False
     started_at: datetime | None = None
     completed_at: datetime | None = None
     duration_ms: float | None = Field(default=None, ge=0, le=120_000)
-    argument_count: int | None = Field(default=None, ge=0, le=128)
+    argument_count: int | None = Field(default=None, ge=0, le=MAX_TOOL_ARGUMENTS)
     input_summary: str | None = Field(default=None, max_length=256)
     output_summary: str | None = Field(default=None, max_length=256)
     result_chars: int | None = Field(default=None, ge=0, le=8192)
@@ -162,6 +171,9 @@ class AgentEventSummary(BaseModel):
     """Safe event summary suitable for a synchronous API response."""
 
     kind: str
+    correction: AgentCorrection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     occurred_at: datetime
     step_index: int | None = Field(default=None, ge=1)
     status: RunStatus | None = None
@@ -196,26 +208,33 @@ class AgentRunResponse(BaseModel):
     usage: AgentUsage
 
 
+type AgentStreamEventName = Literal[
+    "run_started",
+    "step_started",
+    "correction_started",
+    "step_planned",
+    "step_completed",
+    "tool_started",
+    "rag_started",
+    "tool_completed",
+    "tool_failed",
+    "answer_delta",
+    "assistant_message",
+    "run_completed",
+    "run_failed",
+    "run_timed_out",
+    "run_cancelled",
+    "run_stopped",
+]
+
+
 class AgentStreamEvent(BaseModel):
     """Safe SSE projection of one real Runtime lifecycle event."""
 
-    event: Literal[
-        "run_started",
-        "step_started",
-        "step_planned",
-        "step_completed",
-        "tool_started",
-        "rag_started",
-        "tool_completed",
-        "tool_failed",
-        "answer_delta",
-        "assistant_message",
-        "run_completed",
-        "run_failed",
-        "run_timed_out",
-        "run_cancelled",
-        "run_stopped",
-    ]
+    event: AgentStreamEventName
+    correction: AgentCorrection | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     run_id: str
     approval_id: str | None = Field(
         default=None, exclude_if=lambda value: value is None
@@ -225,13 +244,13 @@ class AgentStreamEvent(BaseModel):
     sequence: int
     occurred_at: datetime
     step_index: int | None = Field(default=None, ge=1)
-    call_id: str | None = Field(default=None, max_length=128)
-    tool_name: str | None = Field(default=None, max_length=128)
+    call_id: str | None = Field(default=None, max_length=MAX_TOOL_IDENTIFIER_LENGTH)
+    tool_name: str | None = Field(default=None, max_length=MAX_TOOL_IDENTIFIER_LENGTH)
     decision_kind: Literal["final_answer", "tool_call", "invalid"] | None = None
     tool_names: list[str] | None = Field(default=None, max_length=32)
     tool_count: int | None = Field(default=None, ge=0, le=32)
     summary: str | None = Field(default=None, max_length=256)
-    argument_count: int | None = Field(default=None, ge=0, le=128)
+    argument_count: int | None = Field(default=None, ge=0, le=MAX_TOOL_ARGUMENTS)
     input_summary: str | None = Field(default=None, max_length=256)
     output_summary: str | None = Field(default=None, max_length=256)
     result_chars: int | None = Field(default=None, ge=0, le=8192)
