@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -72,11 +73,13 @@ class MockProvider:
         return self._default_model
 
     async def chat(self, payload: dict[str, Any]) -> dict[str, Any]:
-        content = (
-            _demo_decision(_agent_state(payload))
-            if self._is_agent_decision(payload)
-            else _MOCK_CHAT_TEXT
-        )
+        content = _MOCK_CHAT_TEXT
+        if self._is_agent_decision(payload):
+            state = _agent_state(payload)
+            # Give operators a cancellable provider call for the queue demo.
+            if state == "user: 演示后台任务":
+                await asyncio.sleep(12)
+            content = _demo_decision(state)
         return {
             "model": payload.get("model", self._default_model),
             "created_at": "2026-08-02T00:00:00Z",

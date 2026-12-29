@@ -7,9 +7,11 @@ import {
 } from './config-client.ts'
 import { PromptCases } from './PromptCases.tsx'
 import { PromptComparisonResult } from './PromptComparisonResult.tsx'
+import { TaskSubmit, type TaskTarget } from '../tasks/TaskSubmit.tsx'
 import {
   parsePromptCases,
   type ComparisonDetail,
+  type ComparisonRequest,
   type ComparisonSummary,
   type PromptCase,
 } from './prompt-comparison.ts'
@@ -40,9 +42,16 @@ type Props = {
   prompt: PromptSummary
   running: boolean
   onRunning: (running: boolean) => void
+  taskTarget?: TaskTarget
 }
 
-export function PromptComparison({ client, prompt, running, onRunning }: Props): JSX.Element {
+export function PromptComparison({
+  client,
+  prompt,
+  running,
+  onRunning,
+  taskTarget,
+}: Props): JSX.Element {
   const versions = prompt.versions
     .filter((v) => v.version > 0)
     .sort((a, b) => b.version - a.version)
@@ -63,7 +72,8 @@ export function PromptComparison({ client, prompt, running, onRunning }: Props):
   const [loadErrors, setLoadErrors] = useState<string[]>([])
   const [error, setError] = useState<string | null>(null)
   const [refresh, setRefresh] = useState(0)
-  const busy = running || reading || loading || importing
+  const [queueing, setQueueing] = useState(false)
+  const busy = running || reading || loading || importing || queueing
   const agent = agents.find((a) => a.id === agentId)
   const checked = validated(cases)
   const count = custom ? cases.length : defaults.length
@@ -105,19 +115,24 @@ export function PromptComparison({ client, prompt, running, onRunning }: Props):
     }
   }, [client, prompt.name, refresh])
 
+  const request: ComparisonRequest | null =
+    runnable && candidate && baseline
+      ? {
+          agent_id: agentId,
+          prompt_name: prompt.name,
+          baseline_version: baseline,
+          candidate_version: candidate,
+          ...(custom && typeof checked !== 'string' ? { cases: checked } : {}),
+        }
+      : null
+
   const run = async (): Promise<void> => {
-    if (busy || !runnable || !candidate || (custom && typeof checked === 'string')) return
+    if (busy || !request) return
     onRunning(true)
     setError(null)
     setReport(null)
     try {
-      const result = await client.comparePrompts({
-        agent_id: agentId,
-        prompt_name: prompt.name,
-        baseline_version: baseline,
-        candidate_version: candidate,
-        ...(custom && typeof checked !== 'string' ? { cases: checked } : {}),
-      })
+      const result = await client.comparePrompts(request)
       if (
         result.prompt_name !== prompt.name ||
         result.agent_id !== agentId ||
@@ -320,6 +335,15 @@ export function PromptComparison({ client, prompt, running, onRunning }: Props):
               )}
               <span>会调用模型和工具，消耗实际 Token 配额。</span>
             </p>
+            {taskTarget && (
+              <TaskSubmit
+                {...taskTarget}
+                label="后台对比"
+                request={request ? { kind: 'prompt_comparison', input: request } : null}
+                disabled={busy}
+                onBusy={setQueueing}
+              />
+            )}
             <button type="button" disabled={!runnable || busy} onClick={() => void run()}>
               {running ? '评测中…' : '运行对比'}
             </button>

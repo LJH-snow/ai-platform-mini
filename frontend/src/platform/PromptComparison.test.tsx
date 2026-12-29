@@ -1,4 +1,6 @@
 import '@testing-library/jest-dom/vitest'
+import { createTaskClient } from '../tasks/client.ts'
+import type { TaskTarget } from '../tasks/TaskSubmit.tsx'
 
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -109,6 +111,7 @@ type Wire = { path: string; method: string; init?: RequestInit }
 
 async function openComparison(
   extra?: (call: Wire) => Response | Promise<Response> | undefined,
+  taskTarget?: TaskTarget,
 ): Promise<Wire[]> {
   const calls: Wire[] = []
   const client = createConfigClient({
@@ -140,7 +143,7 @@ async function openComparison(
       return new Response(null, { status: 404 })
     },
   })
-  render(<PromptStudio client={client} onUsePrompt={() => {}} />)
+  render(<PromptStudio client={client} onUsePrompt={() => {}} taskTarget={taskTarget} />)
   await screen.findByRole('button', { name: /issue triage/ })
   fireEvent.click(screen.getByRole('button', { name: '版本对比评测' }))
   return calls
@@ -166,6 +169,39 @@ afterEach(() => {
 })
 
 describe('Prompt Studio comparisons', () => {
+  it('queues exactly the selected pair without a second foreground run', async () => {
+    const id = '1'.repeat(32)
+    const fetchImpl = vi.fn<typeof fetch>().mockResolvedValue(
+      Response.json(
+        {
+          id,
+          kind: 'prompt_comparison',
+          status: 'queued',
+          progress: { stage: 'pending', current: 0, total: null, corrections: 0 },
+          created_at: '2026-12-29T12:00:00Z',
+          updated_at: '2026-12-29T12:00:00Z',
+          started_at: null,
+          finished_at: null,
+          error_code: null,
+        },
+        { status: 202 },
+      ),
+    )
+    const onOpen = vi.fn()
+    const calls = await openComparison(undefined, {
+      client: createTaskClient({ fetchImpl }),
+      onOpen,
+    })
+    await screen.findByRole('option', { name: /客服助手/ })
+    fireEvent.click(screen.getByRole('button', { name: '后台对比' }))
+    fireEvent.click(await screen.findByRole('button', { name: '查看任务' }))
+    expect(onOpen).toHaveBeenCalledWith(id)
+    expect(JSON.parse(String(fetchImpl.mock.calls[0][1]?.body))).toEqual({
+      kind: 'prompt_comparison',
+      input: { agent_id: agent.id, prompt_name: prompt, baseline_version: 2, candidate_version: 4 },
+    })
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(0)
+  })
   it('uses actual versions, enabled agents and an explicit run without changing the live template', async () => {
     const calls = await openComparison(({ path, method }) =>
       path === base && method === 'POST' ? new Response(null, { status: 429 }) : undefined,

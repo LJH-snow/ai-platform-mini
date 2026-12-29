@@ -1,0 +1,448 @@
+.taskCenter {
+  --task-line: #dbe4f1;
+  --task-muted: #52627a;
+  --task-blue: #244bc4;
+  color: #162340;
+  min-width: 0;
+  width: min(1160px, 100%);
+  margin: 0 auto;
+  padding: 1.4rem 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+}
+
+.taskHeader,
+.taskRow,
+.taskActions,
+.taskPagination,
+.taskFilter,
+.taskSubmit,
+.taskReceipt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.65rem;
+  min-width: 0;
+}
+.taskHeader,
+.taskRow,
+.taskPagination {
+  justify-content: space-between;
+}
+.taskHeader {
+  gap: 1rem;
+}
+.taskHeader h2 {
+  margin: 0;
+  font-size: clamp(1.65rem, 2.7vw, 2.1rem);
+  letter-spacing: -0.035em;
+}
+.taskHeader p,
+.taskMuted,
+.taskIdentifier,
+.taskEmpty p,
+.taskConfirm p {
+  margin: 0.4rem 0 0;
+  font-size: 0.9rem;
+  line-height: 1.65;
+  color: var(--task-muted);
+}
+.taskCenter button,
+.taskSubmit button {
+  font-size: 0.88rem;
+  line-height: 1.35;
+  min-height: 2.6rem;
+  border-radius: 0.75rem;
+  padding: 0.62rem 1rem;
+}
+.taskCenter .taskSecondary,
+.taskSubmit .taskSecondary {
+  color: #244bc4;
+  background: #fff;
+  border: 1px solid #bdcdef;
+}
+.taskToolbar {
+  margin: 1.6rem 0 1rem;
+}
+.taskFilter {
+  gap: 0.2rem;
+  background: #e1e8f6;
+  border: 1px solid #dbe3f1;
+  padding: 0.23rem;
+  border-radius: 0.9rem;
+}
+.taskFilter button {
+  background: transparent;
+  min-height: 2.25rem;
+  padding: 0.5rem 0.95rem;
+  font-size: 0.85rem;
+  color: #415272;
+  border-radius: 0.68rem;
+}
+.taskFilter button[aria-pressed='true'] {
+  color: var(--task-blue);
+  background: #fff;
+  box-shadow: 0 2px 5px #16216117;
+}
+.taskLayout {
+  display: grid;
+  grid-template-columns: minmax(17rem, 0.83fr) minmax(0, 1.45fr);
+  gap: 1.1rem;
+  align-items: start;
+}
+.taskInbox,
+.taskPanel,
+.taskEmpty {
+  min-width: 0;
+  background: #fff;
+  border: 1px solid var(--task-line);
+  border-radius: 1.2rem;
+  box-shadow: 0 6px 22px #16256305;
+}
+.taskInbox {
+  padding: 0.65rem;
+}
+.taskInboxTitle {
+  padding: 0.7rem 0.65rem 1rem;
+}
+.taskInboxTitle > span,
+.taskListMeta,
+.taskPagination {
+  font-size: 0.78rem;
+  color: var(--task-muted);
+  font-weight: 500;
+}
+.taskPageCount {
+  font-size: 0.75rem;
+  font-weight: 500;
+  color: var(--task-muted);
+  margin-inline-start: 0.35rem;
+}
+.taskLive::before,
+.taskState::before {
+  content: '';
+  display: inline-block;
+  width: 0.38rem;
+  height: 0.38rem;
+  border-radius: 50%;
+  background: currentColor;
+}
+.taskLive::before {
+  margin-right: 0.4rem;
+  background: #19804b;
+  vertical-align: middle;
+}
+.taskCenter h3 {
+  margin: 0;
+  font-size: 1.05rem;
+  line-height: 1.5;
+}
+.taskRows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 0.2rem;
+  max-height: 65dvh;
+  overflow-y: auto;
+}
+.taskRows button {
+  display: grid;
+  gap: 0.6rem;
+  background: #fff;
+  color: #1a2a49;
+  width: 100%;
+  text-align: left;
+  padding: 0.92rem 0.8rem;
+  border: 1px solid transparent;
+}
+.taskRows button:focus-visible {
+  outline-offset: -3px;
+}
+.taskRows button[aria-current='true'] {
+  background: #f0f5ff;
+  border-color: #819ffa;
+}
+.taskRows button:hover:not(:disabled),
+.taskFilter button:hover:not(:disabled) {
+  transform: none;
+  box-shadow: none;
+  background: #f3f6fc;
+}
+.taskRows button[aria-current='true'] strong {
+  color: #173eae;
+}
+.taskListMeta code {
+  font-size: 0.8rem;
+}
+.taskState {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.36rem;
+  border-radius: 1rem;
+  padding: 0.25rem 0.55rem;
+  line-height: 1.3;
+  font-size: 0.76rem;
+  font-weight: 650;
+  color: #475777;
+  background: #edf1f7;
+  white-space: nowrap;
+}
+.taskState-running,
+.taskState-finalizing {
+  color: var(--task-blue);
+  background: #e1ebff;
+}
+.taskState-completed {
+  color: #0c673d;
+  background: #e2f6ec;
+}
+.taskState-waiting_approval,
+.taskState-cancelling,
+.taskState-queued {
+  color: #885209;
+  background: #fff0d5;
+}
+.taskState-failed,
+.taskState-timed_out,
+.taskState-stopped {
+  background: #ffede6;
+  color: #a33221;
+}
+.taskPagination {
+  margin-top: 0.65rem;
+  border-top: 1px solid var(--task-line);
+  padding: 0.75rem 0.35rem 0;
+}
+.taskPagination button {
+  padding: 0.4rem 0.7rem;
+  min-height: 2.25rem;
+}
+.taskMuted {
+  padding: 0.5rem 0.6rem 1rem;
+}
+.taskPanel,
+.taskEmpty {
+  padding: clamp(1rem, 2.1vw, 1.65rem);
+}
+.taskPanel > .taskRow h3,
+.taskEmpty h3 {
+  font-size: 1.23rem;
+}
+.taskIdentifier {
+  font-size: 0.8rem;
+}
+.taskIdentifier code {
+  font-size: 0.8rem;
+}
+.taskProgress {
+  display: grid;
+  gap: 0.45rem;
+  margin-top: 1.2rem;
+  border-radius: 0.8rem;
+  background: #f2f6fc;
+  padding: 1rem 1.1rem;
+  color: #3f5275;
+  font-size: 0.88rem;
+  line-height: 1.5;
+}
+.taskProgress strong {
+  color: #183263;
+  font-size: 0.98rem;
+}
+.taskProgress progress {
+  width: 100%;
+  height: 0.7rem;
+  accent-color: #315efb;
+}
+.taskFacts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 1.2rem 0.95rem;
+  margin: 1.3rem 0 0;
+}
+.taskFacts dt {
+  color: var(--task-muted);
+  font-size: 0.8rem;
+}
+.taskFacts dd {
+  margin: 0.28rem 0 0;
+  font-size: 0.86rem;
+  font-weight: 550;
+  line-height: 1.55;
+}
+.taskAnswer {
+  margin-top: 1.4rem;
+  border-top: 1px solid var(--task-line);
+  padding-top: 1.15rem;
+}
+.taskAnswer h4 {
+  margin: 0;
+  font-size: 0.93rem;
+}
+.taskAnswer p {
+  margin: 0.55rem 0 0;
+  line-height: 1.7;
+  white-space: pre-wrap;
+}
+.taskPanel > .taskActions:not(:empty) {
+  margin-top: 1.35rem;
+}
+.taskPanel .taskCancel {
+  color: #a52921;
+  background: #fff;
+  border: 1px solid #db958f;
+}
+.taskPanel .taskDanger {
+  color: #fff;
+  background: #b1342a;
+}
+.taskConfirm {
+  display: grid;
+  gap: 0.85rem;
+  margin-top: 1rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid #f3c396;
+  border-radius: 0.8rem;
+  background: #fff7ec;
+}
+.taskConfirm p {
+  color: #774115;
+  margin: 0;
+}
+.taskAlert,
+.taskFailure {
+  color: #9e3124;
+  font-size: 0.86rem;
+  line-height: 1.65;
+}
+.taskAlert {
+  background: #ffeee9;
+  padding: 0.75rem 1rem;
+  border-radius: 0.7rem;
+}
+.taskSubmit {
+  gap: 0.38rem;
+  justify-content: flex-end;
+}
+.taskSubmit .taskReceipt {
+  color: #156541;
+  font-size: 0.82rem;
+  gap: 0.35rem;
+  line-height: 1.45;
+}
+.taskReceipt button {
+  background: #ebf1ff;
+  color: #234bb8;
+  padding: 0.4rem 0.55rem;
+  font-size: 0.8rem;
+  min-height: 2.2rem;
+}
+.composerActions:has(.taskSubmit) {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(13rem) auto;
+  gap: 0.8rem;
+}
+.composer .taskSubmit {
+  min-width: max-content;
+  flex-direction: column;
+  align-items: stretch;
+}
+.composer .taskSubmit:has(.taskFailure) {
+  min-width: 6.5rem;
+  max-width: 13rem;
+}
+.composer .taskComposerNote {
+  margin: 0;
+  font-size: 0.8rem;
+  color: #53637c;
+  line-height: 1.5;
+}
+.composer .taskSubmit .taskSecondary {
+  border-radius: 999px;
+}
+.taskPanel .promptStudio {
+  padding: 1rem 0 0;
+}
+.taskPanel .promptStudio .pcStats {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 8rem), 1fr));
+}
+@media (max-width: 1260px) {
+  .composerActions:has(.taskSubmit) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
+  }
+  .composerActions:has(.taskSubmit) .composerHint {
+    grid-column: 1 / -1;
+  }
+  .composerActions:has(.taskSubmit) button {
+    padding-inline: 0.4rem;
+    font-size: 0.85rem;
+  }
+  .composer .taskSubmit,
+  .composer .taskSubmit:has(.taskFailure) {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+@media (max-width: 1000px) {
+  .taskLayout {
+    grid-template-columns: 1fr;
+  }
+  .taskRows {
+    max-height: 17rem;
+  }
+  .taskInbox {
+    padding: 0.5rem;
+  }
+}
+@media (max-width: 620px) {
+  .taskCenter {
+    padding-top: 0.55rem;
+  }
+  .taskFilter {
+    display: grid;
+    grid-template-columns: 1fr 1.55fr 1.73fr;
+    flex: 1;
+    gap: 0.1rem;
+  }
+  .taskFilter button {
+    font-size: 0.8rem;
+    padding: 0.42rem 0.15rem;
+  }
+  .taskFacts {
+    grid-template-columns: 1fr;
+    gap: 0.8rem;
+  }
+  .taskProgress {
+    padding: 0.8rem;
+  }
+  .taskToolbar {
+    margin-top: 1.1rem;
+    gap: 0.4rem;
+  }
+  .taskToolbar .taskSecondary {
+    padding-inline: 0.55rem;
+    font-size: 0.8rem;
+  }
+  .taskToolbar .taskSecondary span {
+    display: none;
+  }
+  .taskHeader .taskActions {
+    width: 100%;
+  }
+  .taskHeader button {
+    flex: 1;
+    padding-inline: 0.45rem;
+  }
+  .taskRows button {
+    gap: 0.5rem;
+    padding: 0.78rem 0.7rem;
+  }
+  .taskRows {
+    max-height: 15.5rem;
+  }
+  .taskSubmit {
+    justify-content: flex-start;
+  }
+}

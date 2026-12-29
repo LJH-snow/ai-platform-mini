@@ -7,10 +7,12 @@ import {
   type PromptVersion,
 } from './config-client.ts'
 import { PromptComparison } from './PromptComparison.tsx'
+import type { TaskTarget } from '../tasks/TaskSubmit.tsx'
 import './prompt-studio.css'
 
 type PromptStudioProps = {
   client: ConfigClient
+  taskTarget?: TaskTarget
   onUsePrompt: (prompt: string) => void
 }
 
@@ -21,7 +23,7 @@ function versionLabel(prompt: PromptSummary): string {
     : `当前用全局 v${prompt.active_version}`
 }
 
-export function PromptStudio({ client, onUsePrompt }: PromptStudioProps): JSX.Element {
+export function PromptStudio({ client, onUsePrompt, taskTarget }: PromptStudioProps): JSX.Element {
   const [prompts, setPrompts] = useState<PromptSummary[]>([])
   const [selectedName, setSelectedName] = useState<string | null>(null)
   const [versions, setVersions] = useState<PromptVersion[]>([])
@@ -186,6 +188,7 @@ export function PromptStudio({ client, onUsePrompt }: PromptStudioProps): JSX.El
                 prompt={selected}
                 running={running}
                 onRunning={setRunning}
+                taskTarget={taskTarget}
               />
             ) : (
               <div className="promptEditorCard">

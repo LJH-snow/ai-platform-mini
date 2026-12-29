@@ -1,6 +1,9 @@
 import type { FormEvent, JSX } from 'react'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import './App.css'
+import { TaskCenter } from './tasks/TaskCenter.tsx'
+import { TaskSubmit } from './tasks/TaskSubmit.tsx'
+import { createTaskClient } from './tasks/client.ts'
 import { ApprovalCenter } from './approvals/ApprovalCenter.tsx'
 import {
   createApprovalClient,
@@ -96,6 +99,7 @@ type AppPage =
   | 'members'
   | 'agents'
   | 'approvals'
+  | 'tasks'
   | 'multi-agent'
   | 'canvas'
   | 'tools'
@@ -756,6 +760,12 @@ function WorkspaceApp({
   )
   const [authPage, setAuthPage] = useState<'login' | 'register' | null>(null)
   const [replayRunId, setReplayRunId] = useState<string | null>(null)
+  const [replayBack, setReplayBack] = useState<'console' | 'tasks' | 'runs'>('console')
+  const [focusTask, setFocusTask] = useState<string | null>(null)
+  const [submittingTask, setSubmittingTask] = useState(false)
+  const readOnly =
+    selection.workspaces.find((space) => space.id === selection.currentWorkspaceId)?.role ===
+    'viewer'
   const fetchImpl = useWorkspaceFetch(session.workspaceId, session.requests.signal)
   const options = useMemo(
     () => ({
@@ -767,6 +777,7 @@ function WorkspaceApp({
   )
   const [focusedApproval, setFocusedApproval] = useState<ApprovalTarget | null>(null)
   const approvalClient = useMemo(() => createApprovalClient(options), [options])
+  const taskClient = useMemo(() => createTaskClient(options), [options])
   const authClient = useMemo(() => createAuthClient(options), [options])
   const platformClient = useMemo(() => createPlatformClient(options), [options])
   const configClient = useMemo(() => createConfigClient(options), [options])
@@ -1275,7 +1286,7 @@ function WorkspaceApp({
   const handleSubmit = async (event: FormEvent<HTMLFormElement>): Promise<void> => {
     event.preventDefault()
     const content = draft.trim()
-    if (!content || isActive || paused) return
+    if (!content || isActive || paused || submittingTask) return
     cancelHistoryRestore()
     if (sessionCount === 0) setSessionCount(1)
 
@@ -1500,10 +1511,18 @@ function WorkspaceApp({
     setPage('approvals')
   }
 
+  const openTask = (id: string): void => {
+    setFocusTask(id)
+    setPage('tasks')
+  }
+  const taskTarget =
+    effectiveApiKey && !readOnly ? { client: taskClient, onOpen: openTask } : undefined
+
   const renderPlatformShell = (content: JSX.Element): JSX.Element => {
     const navigation: Array<{ id: AppPage; label: string; shortLabel: string }> = [
       { id: 'dashboard', label: '平台概览', shortLabel: '概览' },
       { id: 'console', label: '对话工作台', shortLabel: '对话' },
+      { id: 'tasks', label: '任务中心', shortLabel: '任务' },
       { id: 'workflow', label: 'PDF 工作流', shortLabel: '工作流' },
       { id: 'workflow-builder', label: 'Workflow Builder', shortLabel: '编排' },
       { id: 'memory', label: '长期记忆', shortLabel: '记忆' },
@@ -1545,6 +1564,7 @@ function WorkspaceApp({
                 }
                 onClick={() => {
                   if (item.id === 'approvals') setFocusedApproval(null)
+                  if (item.id === 'tasks') setFocusTask(null)
                   setPage(item.id)
                 }}
                 aria-current={page === item.id ? 'page' : undefined}
@@ -1706,7 +1726,33 @@ function WorkspaceApp({
   }
   if (page === 'prompts') {
     return renderPlatformShell(
-      <PromptStudio client={configClient} onUsePrompt={navigateToConsole} />,
+      <PromptStudio
+        client={configClient}
+        onUsePrompt={navigateToConsole}
+        taskTarget={taskTarget}
+      />,
+    )
+  }
+  if (page === 'tasks') {
+    return renderPlatformShell(
+      <TaskCenter
+        client={taskClient}
+        config={configClient}
+        focusId={focusTask}
+        readOnly={readOnly}
+        onOpenApproval={openApproval}
+        onOpenRun={(id) => {
+          setReplayBack('tasks')
+          setReplayRunId(id)
+          setPage('run')
+        }}
+        onAgent={() => {
+          setMode('agent')
+          setRagPreset(false)
+          setPage('console')
+        }}
+        onCompare={() => setPage('prompts')}
+      />,
     )
   }
   if (page === 'approvals') {
@@ -1749,6 +1795,7 @@ function WorkspaceApp({
       <RunList
         client={configClient}
         onOpenRun={(runId) => {
+          setReplayBack('runs')
           setReplayRunId(runId)
           setPage('run')
         }}
@@ -1761,7 +1808,7 @@ function WorkspaceApp({
         client={configClient}
         runId={replayRunId}
         onOpenApproval={openApproval}
-        onBack={() => setPage('console')}
+        onBack={() => setPage(replayBack)}
       />,
     )
   }
@@ -1894,7 +1941,7 @@ function WorkspaceApp({
                   <select
                     aria-describedby="agentPolicyHint"
                     value={maxCorrections}
-                    disabled={isActive || paused}
+                    disabled={isActive || paused || submittingTask}
                     onChange={(event) => setMaxCorrections(Number(event.currentTarget.value))}
                   >
                     <option value={0}>关闭</option>
@@ -1985,7 +2032,7 @@ function WorkspaceApp({
                     : '例如：请使用 calculator 计算 (12 + 8) × 3'
                 }
                 rows={3}
-                disabled={isActive || paused}
+                disabled={isActive || paused || submittingTask}
                 onKeyDown={(event) => {
                   if (event.key === 'Enter' && (event.ctrlKey || event.metaKey)) {
                     event.preventDefault()
@@ -2001,16 +2048,44 @@ function WorkspaceApp({
                       ? 'Agent 使用真实 Agent SSE 实时更新回答与 Trace，后端 answer_delta 会增量显示；Enter 换行，Ctrl/⌘ + Enter 运行。'
                       : 'Agent Run 等待后端结果；当前客户端未提供实时 Agent SSE。Enter 换行，Ctrl/⌘ + Enter 运行。'}
                 </span>
+                {mode === 'agent' && taskTarget && !isActive && (
+                  <TaskSubmit
+                    {...taskTarget}
+                    label="后台运行"
+                    disabled={paused}
+                    onBusy={setSubmittingTask}
+                    request={
+                      draft.trim() && Array.from(draft.trim()).length <= 8000
+                        ? {
+                            kind: 'agent_run',
+                            input: {
+                              message: draft.trim(),
+                              ...(ragPreset ? { preset: 'rag' } : {}),
+                              ...(maxCorrections ? { max_corrections: maxCorrections } : {}),
+                            },
+                          }
+                        : null
+                    }
+                    onAccepted={() => setDraft('')}
+                  />
+                )}
                 {isActive ? (
                   <button type="button" className="stopButton" onClick={handleStop}>
                     停止请求
                   </button>
                 ) : (
-                  <button type="submit" disabled={!draft.trim() || paused}>
+                  <button type="submit" disabled={!draft.trim() || paused || submittingTask}>
                     {mode === 'chat' ? '发送消息' : '运行 Agent'}
                   </button>
                 )}
               </div>
+              {mode === 'agent' && taskTarget && !isActive && (
+                <p className="taskComposerNote">
+                  {Array.from(draft.trim()).length > 8000
+                    ? '后台任务最多支持 8,000 个字符。'
+                    : '后台运行只使用本次输入，不附带对话历史。可在任务中心查看结果。'}
+                </p>
+              )}
             </form>
           </article>
 
@@ -2081,6 +2156,7 @@ function WorkspaceApp({
                           className="copyButton"
                           aria-label={`回放 Run ${agentRun.runId}`}
                           onClick={() => {
+                            setReplayBack('console')
                             setReplayRunId(agentRun.runId)
                             setPage('run')
                           }}
