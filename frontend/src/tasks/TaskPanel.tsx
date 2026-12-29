@@ -68,6 +68,8 @@ function progressHint(job: TaskSummary): string {
         : '任务已在排队时取消，没有开始执行。'
     case 'waiting_approval':
       return '工具尚未执行，请在审批中心核对请求或拒绝执行。'
+    case 'resuming':
+      return '审批已受理，正在恢复原任务，请勿重复操作。'
     case 'finalizing':
       return '正在保存结果，此时不能取消。'
     case 'completed':
@@ -130,7 +132,8 @@ export function TaskPanel({
   const [failure, setFailure] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
   const decision = useRef<AbortController | null>(null)
-  const needsResult = !isActive(task.status) || task.status === 'waiting_approval'
+  const needsResult =
+    !isActive(task.status) || task.status === 'waiting_approval' || task.status === 'resuming'
 
   useEffect(() => {
     if (!needsResult) return
@@ -152,8 +155,9 @@ export function TaskPanel({
   }, [client, task.id, task.kind, task.status, task.updated_at, needsResult, version])
 
   useEffect(() => () => decision.current?.abort(), [])
-  const job = detail && detail.updated_at === task.updated_at ? detail : task
-  const result = detail?.updated_at === task.updated_at ? detail.result : null
+  const job = task
+  const result =
+    detail?.updated_at === task.updated_at && detail.status === task.status ? detail.result : null
   const cancel = async (): Promise<void> => {
     if (decision.current || readOnly) return
     const controller = new AbortController()

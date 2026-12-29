@@ -727,6 +727,7 @@ def _to_response(
         duration_ms = min(120_000.0, outcome.active_ms)
     return AgentRunResponse(
         run_id=result.run_id,
+        last_step_index=result.last_step_index,
         approval_id=outcome.checkpoint.id if outcome.checkpoint is not None else None,
         thread_id=thread_id,
         status=result.status,

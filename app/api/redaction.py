@@ -35,19 +35,21 @@ STACK_TRACE_LINE_RE = re.compile(
 )
 
 
-def sanitize_public_rag_content(content: str) -> tuple[str, bool]:
-    """Redact only explicit credential, stack-trace, and internal-path patterns."""
+def sanitize_public_answer(content: str) -> tuple[str, bool]:
+    """Redact before truncation. Report clipping separately from redaction."""
 
     sanitized = STACK_TRACE_LINE_RE.sub(PUBLIC_STACK_LINE_REDACTION, content)
     sanitized = SENSITIVE_ASSIGNMENT_RE.sub(PUBLIC_REDACTION, sanitized)
     sanitized = BEARER_TOKEN_RE.sub(f"Bearer {PUBLIC_REDACTION}", sanitized)
     sanitized = KNOWN_API_KEY_RE.sub(PUBLIC_REDACTION, sanitized)
     sanitized = INTERNAL_PATH_RE.sub(PUBLIC_INTERNAL_PATH_REDACTION, sanitized)
-    changed = sanitized != content
-    if len(sanitized) > MAX_RAG_CONTENT_CHARS:
-        sanitized = sanitized[:MAX_RAG_CONTENT_CHARS]
-        changed = True
-    return sanitized, changed
+    return sanitized[:MAX_RAG_CONTENT_CHARS], len(sanitized) > MAX_RAG_CONTENT_CHARS
+
+
+def sanitize_public_rag_content(content: str) -> tuple[str, bool]:
+    """Report any change to source text, including redaction."""
+    sanitized, clipped = sanitize_public_answer(content)
+    return sanitized, clipped or sanitized != content
 
 
 def sanitize_public_text(content: str) -> str:

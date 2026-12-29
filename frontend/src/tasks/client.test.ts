@@ -105,3 +105,19 @@ describe('background task client', () => {
     expect(fetchImpl).not.toHaveBeenCalled()
   })
 })
+
+it('keeps a valid approval link during a resuming operation', async () => {
+  const response = {
+    ...job,
+    status: 'resuming',
+    result: {
+      ...result,
+      stop_reason: null,
+      approval_id: 'c'.repeat(32),
+      answer: null,
+      total_tokens: null,
+    },
+  }
+  const client = createTaskClient({ fetchImpl: vi.fn().mockResolvedValue(Response.json(response)) })
+  expect(await client.get(id, signal)).toEqual(response)
+})

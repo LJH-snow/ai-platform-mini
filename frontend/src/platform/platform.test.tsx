@@ -367,6 +367,26 @@ describe('RunList', () => {
 })
 
 describe('RunDetail', () => {
+  it('labels a clipped public answer as a summary', async () => {
+    const getRun = vi.fn(async () => ({
+      run_id: 'r',
+      model: 'mock',
+      status: 'completed',
+      stop_reason: 'direct_answer',
+      started_at: null,
+      completed_at: null,
+      duration_ms: 15,
+      total_tokens: 45,
+      tool_count: 0,
+      rag_reference_count: 0,
+      response: { answer: '摘要内容', answer_truncated: true },
+    }))
+    render(<RunDetail client={createConfigClient({ getRun })} runId="r" onBack={vi.fn()} />)
+    expect(await screen.findByText('摘要内容')).toBeVisible()
+    expect(screen.getByRole('heading', { name: '回答摘要' })).toBeVisible()
+    expect(screen.queryByRole('heading', { name: '最终回答' })).not.toBeInTheDocument()
+  })
+
   it.each([
     [[], '未收到新决策'],
     [['model_decision'], '已收到决策，步骤未完成'],

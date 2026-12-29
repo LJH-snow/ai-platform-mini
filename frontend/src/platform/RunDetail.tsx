@@ -294,7 +294,7 @@ export function RunDetail({ client, runId, onBack, onOpenApproval }: RunDetailPr
 
           {answer !== null && (
             <div className="finalAnswer">
-              <h3>最终回答</h3>
+              <h3>{run.response.answer_truncated === true ? '回答摘要' : '最终回答'}</h3>
               <p>{answer}</p>
             </div>
           )}

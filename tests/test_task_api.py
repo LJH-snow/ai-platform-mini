@@ -461,3 +461,141 @@ def test_invalid_tasks_are_rejected_without_echoing_input(
     assert "PRIVATE" not in response.text
     assert session.http.get(TASKS, headers=session.headers).json() == []
     assert session.provider.calls == []
+
+
+@pytest.mark.parametrize("demote", [False, True])
+def test_approval_in_progress_and_recheck_before_publication(
+    session: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    demote: bool,
+) -> None:
+    import json
+    from concurrent.futures import ThreadPoolExecutor
+
+    member = register(session.http, "requester")
+    members = f"/api/v1/workspaces/{session.workspace}/members"
+    assert session.http.post(
+        members,
+        headers=session.headers,
+        json={"email": "requester@example.org", "role": "member"},
+    ).is_success
+    requester = {
+        "Authorization": f"Bearer {member['api_key']}",
+        "X-Workspace-Id": session.workspace,
+    }
+    job = session.submit("演示人工审批", headers=requester)
+    pause = session.wait(job["id"], "waiting_approval", requester)
+    approval = pause["result"]["approval_id"]
+    original = session.provider.chat
+
+    async def hold(payload: dict[str, Any]) -> dict[str, Any]:
+        session.provider.blocked.set()
+        while not session.provider.release.is_set():
+            await asyncio.sleep(0.005)
+        reply = await original(payload)
+        reply["message"]["content"] = json.dumps(
+            {"type": "final_answer", "answer": "A" * 1400}
+        )
+        return reply
+
+    monkeypatch.setattr(session.provider, "chat", hold)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(
+            session.http.post,
+            f"{APPROVALS}/{approval}/approve",
+            headers=session.headers,
+            json={},
+        )
+        try:
+            assert session.provider.blocked.wait(3)
+            observed = session.http.get(
+                f"{TASKS}/{job['id']}", headers=requester
+            ).json()
+            if demote:
+                assert session.http.put(
+                    f"{members}/{member['user']['id']}",
+                    headers=session.headers,
+                    json={"role": "viewer"},
+                ).is_success
+            assert session.http.get(TASKS, headers=requester).is_success
+        finally:
+            session.provider.release.set()
+        response = pending.result(timeout=3)
+    if demote:
+        assert response.status_code == 403
+        done = session.wait(job["id"], "failed", requester)
+        assert done["result"]["answer"] is None
+        assert done["result"]["total_tokens"] is None
+        assert done["result"]["stop_reason"] == "approval_failed"
+    else:
+        assert response.is_success
+        done = session.wait(job["id"], "completed", requester)
+        assert (
+            done["result"]["answer_truncated"] and len(done["result"]["answer"]) == 1200
+        )
+    assert observed["status"] == "resuming"
+    assert not observed["finished_at"] and not observed["result"]["stop_reason"]
+
+
+def test_provider_failure_after_approval_keeps_entered_step_and_unknown_total(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    job = session.submit("演示人工审批")
+    approval = session.wait(job["id"], "waiting_approval")["result"]["approval_id"]
+
+    async def fail(payload: dict[str, Any]) -> dict[str, Any]:
+        raise ProviderError("PRIVATE_RESUME_ERROR")
+
+    monkeypatch.setattr(session.provider, "chat", fail)
+    response = session.http.post(
+        f"{APPROVALS}/{approval}/approve", headers=session.headers, json={}
+    )
+    assert response.is_success, response.text
+    failed = session.wait(job["id"], "failed")
+    assert failed["progress"]["current"] == 2
+    assert failed["result"]["total_tokens"] is None
+    assert "PRIVATE" not in str(failed)
+
+
+def test_replay_of_legacy_raw_answers_remains_bounded_and_redacted() -> None:
+    from app.services.agent_run_record_service import project_run_response
+
+    data = project_run_response(
+        {
+            "run_id": "a" * 32,
+            "request_id": "req",
+            "api_key_prefix": "prefix",
+            "api_key_name": "name",
+            "model": "mock",
+            "status": "completed",
+            "stop_reason": "direct_answer",
+            "response": {"answer": "api_key=PRIVATE_CREDENTIAL " + "A" * 1300},
+        }
+    )
+    assert "PRIVATE_CREDENTIAL" not in data.model_dump_json()
+    assert len(str(data.response["answer"])) <= 1200
+    assert data.response["answer_truncated"] is True
+
+
+def test_admin_projection_also_protects_older_run_answers() -> None:
+    from app.db.models import AgentRunRecordTable
+    from app.services.agent_run_record_service import public_run_payload
+
+    row = AgentRunRecordTable(
+        run_id="run",
+        request_id="request",
+        api_key_hash="a" * 64,
+        api_key_name="owner",
+        model="mock",
+        status="completed",
+        stop_reason="direct_answer",
+        payload={
+            "answer": "api_key=PRIVATE_CREDENTIAL " + "X" * 1300,
+            "agent_id": "preserved",
+        },
+    )
+    data = public_run_payload(row)
+    assert "PRIVATE_CREDENTIAL" not in str(data)
+    assert "PRIVATE_CREDENTIAL" in str(row.payload["answer"])
+    assert data["response"]["agent_id"] == "preserved"
+    assert data["response"]["answer_truncated"] is True

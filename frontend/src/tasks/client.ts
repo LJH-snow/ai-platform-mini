@@ -10,6 +10,7 @@ export const stateLabels = {
   cancelling: '正在取消',
   finalizing: '保存中',
   waiting_approval: '等待审批',
+  resuming: '审批后执行中',
   completed: '已完成',
   stopped: '已停止',
   failed: '失败',
@@ -88,7 +89,7 @@ export class TaskClientError extends Error {
 export const taskError = (error: unknown): string =>
   error instanceof TaskClientError ? error.message : new TaskClientError().message
 export const isActive = (status: TaskStatus): boolean =>
-  ['queued', 'running', 'cancelling', 'finalizing', 'waiting_approval'].includes(status)
+  ['queued', 'running', 'cancelling', 'finalizing', 'waiting_approval', 'resuming'].includes(status)
 const record = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
 const validId = (value: unknown): value is string =>
@@ -138,7 +139,7 @@ function detail(value: unknown, id: string): TaskDetail {
   const item = summary(value, id)
   if (!record(value)) throw new TaskClientError()
   const result = value.result
-  if (result === null && item.status !== 'completed' && item.status !== 'waiting_approval')
+  if (result === null && !['completed', 'waiting_approval', 'resuming'].includes(item.status))
     return { ...item, result: null }
   if (!record(result)) throw new TaskClientError()
   const {
@@ -158,8 +159,11 @@ function detail(value: unknown, id: string): TaskDetail {
     (item.kind === 'agent_run'
       ? run_id === null || comparison_id !== null
       : run_id !== null || comparison_id === null || answer !== null) ||
-    (item.status === 'waiting_approval'
-      ? item.kind !== 'agent_run' || approval_id === null || stop_reason !== 'approval_required'
+    (item.status === 'waiting_approval' || item.status === 'resuming'
+      ? item.kind !== 'agent_run' ||
+        approval_id === null ||
+        answer !== null ||
+        stop_reason !== (item.status === 'waiting_approval' ? 'approval_required' : null)
       : approval_id !== null) ||
     (answer !== null && (typeof answer !== 'string' || Array.from(answer).length > 1200)) ||
     (total_tokens !== null && !count(total_tokens)) ||

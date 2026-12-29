@@ -193,3 +193,4 @@ class AgentRunResult:
     events: tuple[AgentEvent, ...]
     token_usage: int
     error: str | None = None
+    last_step_index: int = 0

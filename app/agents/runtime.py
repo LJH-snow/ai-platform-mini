@@ -1205,6 +1205,8 @@ class AgentRuntime:
             events=result_events,
             token_usage=state.token_usage,
             error=error,
+            # A decision can fail after STEP_STARTED but before a step is saved.
+            last_step_index=max((e.step_index or 0 for e in events), default=0),
         )
         self._notify_recorder_finish(recorder, result)
         return result

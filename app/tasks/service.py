@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from dataclasses import replace
 from uuid import uuid4
 
 from app.agents.models import StopReason
@@ -31,6 +32,7 @@ class WorkersUnavailable(Exception):
 class _SavedResume(ResumeResult):
     step_count: int = 0
     correction_count: int = 0
+    answer_truncated: bool = False
 
 
 class TaskCenter:
@@ -139,14 +141,25 @@ class TaskCenter:
                 approval = None
             if approval and approval.run_id != prior.run_id:
                 approval = None
-            if approval and approval.status in ("pending", "executing"):
+            if approval and approval.status == "executing":
+                # The inbox still owns the single-use execution grant.
+                return replace(
+                    task,
+                    status=TaskStatus.RESUMING,
+                    result=prior.model_copy(
+                        update={"stop_reason": None, "total_tokens": None}
+                    ),
+                )
+            if approval and approval.status == "pending":
                 break
             progress = task.progress
             if approval and approval.result:
                 response = _SavedResume.model_validate(approval.result)
                 if response.run_id != prior.run_id:
                     break
-                result = agent_result(response, prior.replay_available)
+                result = agent_result(
+                    response, prior.replay_available, clipped=response.answer_truncated
+                )
                 status = TaskStatus(response.status.value)
                 progress = TaskProgress(
                     current=max(progress.current, response.step_count),
@@ -165,7 +178,9 @@ class TaskCenter:
                 )
                 result = TaskResult(
                     run_id=prior.run_id,
-                    total_tokens=prior.total_tokens,
+                    total_tokens=None
+                    if status == TaskStatus.FAILED
+                    else prior.total_tokens,
                     replay_available=prior.replay_available,
                     stop_reason=reason,
                 )

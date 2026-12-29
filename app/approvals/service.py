@@ -7,7 +7,7 @@ from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 from app.agents.models import StopReason
-from app.api.redaction import sanitize_public_text
+from app.api.redaction import sanitize_public_answer, sanitize_public_text
 from app.approvals.checkpoint import AgentCheckpoint
 from app.approvals.code_policy import can_review_code
 from app.approvals.repository import ApprovalRecord, ApprovalRepository
@@ -310,18 +310,22 @@ class ApprovalService:
                 else None
             )
             succeeded = bool(tool_calls and tool_calls[0].succeeded)
+            answer, truncated = (
+                sanitize_public_answer(response.answer)
+                if response.answer
+                else (None, False)
+            )
             result: dict[str, object] = {
                 "run_id": response.run_id,
                 "status": response.status.value,
                 "stop_reason": response.stop_reason.value,
-                "answer": sanitize_public_text(response.answer)
-                if response.answer
-                else None,
+                "answer": answer,
+                "answer_truncated": truncated,
                 "approval_id": response.approval_id,
                 "total_tokens": response.usage.total_tokens,
                 # Internal counters let a paused task catch up after a restart.
                 # The public approval projection remains unchanged.
-                "step_count": max((step.index for step in response.steps), default=0),
+                "step_count": max(response.last_step_index, len(response.steps)),
                 "correction_count": sum(
                     event.correction is not None for event in response.events
                 ),

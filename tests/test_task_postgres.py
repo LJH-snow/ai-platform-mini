@@ -1,6 +1,7 @@
 """Resume pending jobs without replaying started work, across real app lifespans."""
 
 import asyncio
+import json
 import os
 import threading
 import time
@@ -49,7 +50,15 @@ def test_shutdown_restart_and_approval_never_reissue_a_claim(
         if "PRIVATE_BLOCK" in message:
             started.set()
             await asyncio.Future()
-        return await original(self, payload)
+        response = await original(self, payload)
+        if "CHECK_REDACTION" in message:
+            response["message"]["content"] = json.dumps(
+                {
+                    "type": "final_answer",
+                    "answer": "api_key=PRIVATE_CREDENTIAL " + "A" * 1400,
+                }
+            )
+        return response
 
     monkeypatch.setattr(MockProvider, "chat", chat)
     app.dependency_overrides.pop(provide_api_key_service)
@@ -156,6 +165,21 @@ def test_shutdown_restart_and_approval_never_reissue_a_claim(
                 assert sum("PRIVATE_BLOCK" in call for call in calls) == 1
                 fresh = http.get(TASKS)
                 assert len(fresh.json()) == 3 and "PRIVATE" not in fresh.text
+                check = http.post(
+                    TASKS,
+                    json={"kind": "agent_run", "input": {"message": "CHECK_REDACTION"}},
+                ).json()
+                safe = _wait(http, f"{TASKS}/{check['id']}", "completed")["result"]
+                assert safe["answer_truncated"] and len(safe["answer"]) == 1200
+                replay = http.get(f"/api/v1/runs/{safe['run_id']}").json()["response"]
+                assert replay["answer_truncated"] and replay["answer"] == safe["answer"]
+                with psycopg.connect(url) as conn:
+                    stored = conn.execute(
+                        "SELECT payload::text FROM agent_run_records WHERE run_id=%s",
+                        (safe["run_id"],),
+                    ).fetchone()
+                    assert stored and "PRIVATE_CREDENTIAL" not in str(stored[0])
+                    assert "PRIVATE_CREDENTIAL" not in str(safe)
         finally:
             container.clear_container_cache()
             get_settings.cache_clear()

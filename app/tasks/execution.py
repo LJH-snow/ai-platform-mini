@@ -6,7 +6,7 @@ from pydantic import ValidationError as SchemaError
 
 from app.agents.models import RunStatus
 from app.agents.runtime import AGENT_QUOTA_FAILURE
-from app.api.redaction import sanitize_public_text
+from app.api.redaction import sanitize_public_answer
 from app.audit.service import AuditActor
 from app.auth.deferred import resolve_requester
 from app.auth.models import APIKey
@@ -36,14 +36,18 @@ def actor_for(task: Task) -> AuditActor:
     )
 
 
-def agent_result(response: AgentRunResponse | ResumeResult, replay: bool) -> TaskResult:
-    answer = response.answer
+def agent_result(
+    response: AgentRunResponse | ResumeResult, replay: bool, *, clipped: bool = False
+) -> TaskResult:
+    answer, truncated = (
+        sanitize_public_answer(response.answer) if response.answer else (None, False)
+    )
     return TaskResult(
         run_id=response.run_id,
         stop_reason=response.stop_reason,
         approval_id=response.approval_id,
-        answer=sanitize_public_text(answer) if answer else None,
-        answer_truncated=bool(answer and len(answer) > 1200),
+        answer=answer,
+        answer_truncated=clipped or truncated,
         total_tokens=(
             response.usage.total_tokens
             if isinstance(response, AgentRunResponse)

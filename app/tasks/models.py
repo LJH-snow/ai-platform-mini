@@ -23,6 +23,7 @@ class TaskStatus(StrEnum):
     CANCELLING = "cancelling"
     FINALIZING = "finalizing"
     WAITING_APPROVAL = "waiting_approval"
+    RESUMING = "resuming"
     COMPLETED = "completed"
     STOPPED = "stopped"
     TIMED_OUT = "timed_out"
@@ -32,7 +33,11 @@ class TaskStatus(StrEnum):
 
 ACTIVE = frozenset({TaskStatus.RUNNING, TaskStatus.CANCELLING, TaskStatus.FINALIZING})
 OCCUPIED = ACTIVE | {TaskStatus.QUEUED}
-TERMINAL = frozenset(TaskStatus) - OCCUPIED - {TaskStatus.WAITING_APPROVAL}
+TERMINAL = (
+    frozenset(TaskStatus)
+    - OCCUPIED
+    - {TaskStatus.WAITING_APPROVAL, TaskStatus.RESUMING}
+)
 
 
 class TaskError(StrEnum):

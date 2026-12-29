@@ -189,6 +189,7 @@
   white-space: nowrap;
 }
 .taskState-running,
+.taskState-resuming,
 .taskState-finalizing {
   color: var(--task-blue);
   background: #e1ebff;

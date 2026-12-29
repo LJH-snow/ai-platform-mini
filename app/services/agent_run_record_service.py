@@ -15,6 +15,7 @@ from app.agents.models import (
     RunStatus,
     StopReason,
 )
+from app.api.redaction import sanitize_public_answer
 from app.auth.models import APIKey
 from app.core.context import RequestContext
 from app.db.models import AgentRunRecordTable
@@ -25,6 +26,17 @@ from app.schemas.agent import (
     AgentRunRequest,
     AgentRunResponse,
 )
+
+
+def _protect_answer(payload: dict[str, object]) -> None:
+    answer = payload.get("answer")
+    clipped = payload.pop("answer_truncated", False) is True
+    if isinstance(answer, str):
+        payload["answer"], truncated = sanitize_public_answer(answer)
+        if clipped or truncated:
+            payload["answer_truncated"] = True
+    elif answer is not None:
+        payload.pop("answer", None)
 
 
 class AgentRunRecordService:
@@ -46,6 +58,7 @@ class AgentRunRecordService:
         prompt_version: int | None = None,
     ) -> None:
         payload: dict[str, object] = response.model_dump(mode="json")
+        _protect_answer(payload)
         # Audit trail for the Agent definition that produced this run
         # (roadmap B5: record prompt name/version in the audit payload).
         payload["agent_id"] = agent_id
@@ -189,6 +202,8 @@ class AgentRunRecordService:
 def public_run_payload(row: AgentRunRecordTable) -> Mapping[str, Any]:
     """Build a JSON-safe admin projection without the raw API key hash."""
 
+    response = dict(row.payload)
+    _protect_answer(response)
     return {
         "run_id": row.run_id,
         "request_id": row.request_id,
@@ -201,7 +216,7 @@ def public_run_payload(row: AgentRunRecordTable) -> Mapping[str, Any]:
         "completed_at": row.completed_at,
         "duration_ms": row.duration_ms,
         "total_tokens": row.total_tokens,
-        "response": row.payload,
+        "response": response,
     }
 
 
@@ -258,6 +273,7 @@ _RESPONSE_ALLOWED_KEYS = frozenset(
         "thread_id",
         "status",
         "answer",
+        "answer_truncated",
         "stop_reason",
         "started_at",
         "completed_at",
@@ -320,6 +336,7 @@ def project_run_response(
             for key, value in response.items()
             if key in _RESPONSE_ALLOWED_KEYS
         }
+        _protect_answer(projected_response)
         approval_id = response.get("approval_id")
         if (
             response.get("status") == RunStatus.WAITING_APPROVAL

@@ -193,6 +193,7 @@ class AgentRunResponse(BaseModel):
     """Public result for one synchronous Agent Runtime execution."""
 
     run_id: str
+    last_step_index: int = Field(default=0, exclude=True)
     approval_id: str | None = Field(
         default=None, exclude_if=lambda value: value is None
     )

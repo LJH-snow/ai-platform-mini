@@ -249,3 +249,34 @@ it('queues only the current Agent draft with workspace and correction settings',
   const panel = await screen.findByRole('article', { name: '任务详情' })
   expect(await within(panel).findByText('<b>done</b>')).toBeVisible()
 })
+
+it('keeps approval execution live and labels an abbreviated result as a summary', async () => {
+  vi.useFakeTimers()
+  const resuming = { ...live, status: 'resuming' } as const
+  const p = props([resuming])
+  vi.mocked(p.client.get).mockResolvedValue({
+    ...resuming,
+    result: {
+      ...detail.result!,
+      approval_id: approval,
+      stop_reason: null,
+      total_tokens: null,
+      answer: null,
+    },
+  })
+  await act(async () => {
+    render(<TaskCenter {...p} />)
+  })
+  const view = screen.getByRole('article', { name: '任务详情' })
+  expect(view).toHaveTextContent('审批后执行中')
+  expect(view).not.toHaveTextContent('工具尚未执行')
+  expect(screen.queryByRole('button', { name: '取消任务' })).not.toBeInTheDocument()
+  vi.mocked(p.client.list).mockResolvedValue([done])
+  vi.mocked(p.client.get).mockResolvedValue({
+    ...detail,
+    result: { ...detail.result!, answer_truncated: true },
+  })
+  await act(() => vi.advanceTimersByTimeAsync(4000))
+  expect(view).toHaveTextContent('回答摘要')
+  expect(view).not.toHaveTextContent('最终回答')
+})

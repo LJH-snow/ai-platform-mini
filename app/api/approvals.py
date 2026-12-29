@@ -17,6 +17,7 @@ from app.approvals.service import (
     argument_preview,
     read_checkpoint,
 )
+from app.auth.deferred import resolve_requester
 from app.auth.dependencies import provide_api_key_service
 from app.auth.models import APIKey
 from app.auth.providers import provide_workspace_service
@@ -184,6 +185,18 @@ async def approve_invocation(
             )
         except (ValueError, ValidationError) as exc:
             raise ConflictError("Agent state no longer permits execution.") from exc
+        # Approval can be followed by additional model calls. Revalidate the
+        # original requester before publishing an answer or a subsequent pause.
+        if not requester.workspace_id or not requester.user_id:
+            raise ConflictError("Approval requester is no longer available.")
+        context, requester = await resolve_requester(
+            key_hash=checkpoint.key_hash,
+            requester_id=requester.user_id,
+            workspace_id=requester.workspace_id,
+            request_id=context.request_id,
+            keys=keys,
+            workspaces=workspaces,
+        )
         return await publish_agent_segment(
             outcome,
             checkpoint.request,
