@@ -22,6 +22,7 @@ from app.exceptions.base import (
     RAGStorageUnavailableError,
     RAGUnavailableError,
     RateLimitError,
+    TaskUnavailable,
     ValidationError,
     WorkflowNotFoundError,
 )
@@ -102,11 +103,26 @@ def register_exception_handlers(app: FastAPI) -> None:
     ) -> JSONResponse:
         request_id = _get_request_id(request)
         logger.warning("request_id=%s rate_limit_exceeded %s", request_id, exc)
-        retry_after = getattr(request.state, "rate_limit_reset_after", 60)
+        retry_after = getattr(exc, "retry_after", None) or getattr(
+            request.state, "rate_limit_reset_after", 60
+        )
         return JSONResponse(
             status_code=429,
             content=_error_payload(request, ErrorCode.RATE_LIMIT_ERROR, str(exc)),
             headers={"Retry-After": str(retry_after)},
+        )
+
+    @app.exception_handler(TaskUnavailable)
+    async def handle_task_unavailable(
+        request: Request, exc: TaskUnavailable
+    ) -> JSONResponse:
+        return JSONResponse(
+            status_code=503,
+            content=_error_payload(
+                request,
+                ErrorCode.TASK_UNAVAILABLE,
+                "Background tasks are temporarily unavailable.",
+            ),
         )
 
     @app.exception_handler(QuotaExceededError)

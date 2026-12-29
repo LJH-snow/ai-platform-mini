@@ -7,7 +7,7 @@ from copy import deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta
 
-from app.exceptions.base import ConflictError
+from app.exceptions.base import ConflictError, RateLimitError
 from app.tasks.models import (
     ACTIVE,
     OCCUPIED,
@@ -27,8 +27,13 @@ RETENTION = timedelta(days=7)
 type Change = Callable[[Task], Task | None]
 
 
-class QueueFull(Exception):
+class QueueFull(RateLimitError):
     """Admission would exceed this workspace's pending and active task limit."""
+
+    retry_after: int = 5
+
+    def __init__(self) -> None:
+        super().__init__("Workspace task queue is full.")
 
 
 def existing_submission(existing: Task, incoming: Task) -> tuple[Task, bool]:

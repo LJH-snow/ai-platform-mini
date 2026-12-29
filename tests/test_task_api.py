@@ -234,6 +234,7 @@ def test_queued_cancel_frees_capacity_and_running_cancel_reaches_provider(
     queued = session.submit("NEVER_RUN_PRIVATE")
     full = session.http.post(TASKS, headers=session.headers, json=agent("over"))
     assert full.status_code == 429
+    assert full.headers["retry-after"] == "5"
     items = session.http.get(TASKS, headers=session.headers)
     assert [item["status"] for item in items.json()] == ["queued", "running"]
     assert "PRIVATE" not in items.text
@@ -599,3 +600,31 @@ def test_admin_projection_also_protects_older_run_answers() -> None:
     assert "PRIVATE_CREDENTIAL" in str(row.payload["answer"])
     assert data["response"]["agent_id"] == "preserved"
     assert data["response"]["answer_truncated"] is True
+
+
+def test_persistence_error_cannot_escape_with_private_bind_parameters(
+    session: Session, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    from unittest.mock import MagicMock
+
+    from sqlalchemy.exc import StatementError
+
+    from app.tasks.postgres import PostgresTaskRepository
+
+    sessions = MagicMock()
+    sessions.begin.side_effect = StatementError(
+        "database write failed",
+        "INSERT INTO background_tasks VALUES (:payload)",
+        {"payload": {"message": "PRIVATE_INPUT_ON_ERROR"}},
+        RuntimeError("database unavailable"),
+    )
+    monkeypatch.setattr(
+        app.state.task_center, "_store", PostgresTaskRepository(sessions)
+    )
+    response = session.http.post(
+        TASKS, headers=session.headers, json=agent("PRIVATE_INPUT_ON_ERROR")
+    )
+    assert response.status_code == 503
+    assert "PRIVATE_INPUT_ON_ERROR" not in response.text + caplog.text
+    assert response.json()["code"] == "TASK_UNAVAILABLE"
+    assert not session.provider.calls

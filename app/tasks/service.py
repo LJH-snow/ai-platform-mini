@@ -9,7 +9,7 @@ from app.agents.models import StopReason
 from app.approvals.service import ApprovalNotFound, ApprovalService, Reviewer
 from app.audit.service import AuditService
 from app.auth.models import APIKey
-from app.exceptions.base import ValidationError
+from app.exceptions.base import TaskUnavailable, ValidationError
 from app.schemas.agent import MAX_AGENT_MAX_STEPS, ResumeResult
 from app.schemas.tasks import TaskRequest
 from app.tasks.execution import actor_for, agent_result
@@ -23,10 +23,6 @@ from app.tasks.models import (
 )
 from app.tasks.repository import TaskRepository
 from app.tasks.worker import Runner, WorkerPool, utcnow
-
-
-class WorkersUnavailable(Exception):
-    pass
 
 
 class _SavedResume(ResumeResult):
@@ -71,7 +67,7 @@ class TaskCenter:
         scope = TaskScope.from_key(key)
         assert key.user_id is not None
         if not self.pool.running:
-            raise WorkersUnavailable
+            raise TaskUnavailable
         data = body.model_dump(mode="json", exclude_unset=True)
         serialized = json.dumps(
             data,

@@ -463,7 +463,8 @@ async def init_db(
         The created async engine.
     """
     global _engine
-    _engine = create_async_engine(database_url, echo=echo)
+    # Bound parameters can include queued inputs and approval checkpoints.
+    _engine = create_async_engine(database_url, echo=echo, hide_parameters=True)
 
     try:
         if include_rag:

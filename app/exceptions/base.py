@@ -38,6 +38,10 @@ class RateLimitError(AppError):
     """Raised when the request rate exceeds the configured limit."""
 
 
+class TaskUnavailable(AppError):
+    """Background workers or queue storage are temporarily unavailable."""
+
+
 class ProviderError(AppError):
     """Raised when a provider backend cannot satisfy a request."""
 

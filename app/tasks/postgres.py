@@ -1,12 +1,17 @@
 """Durable queue with short row locks and atomic workspace admission."""
 
+import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import datetime
 
 from sqlalchemy import delete, func, select, text, update
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import undefer
 
 from app.db.task_models import BackgroundTaskTable as Row
+from app.exceptions.base import TaskUnavailable
 from app.tasks.models import (
     ACTIVE,
     OCCUPIED,
@@ -28,6 +33,8 @@ from app.tasks.repository import (
     claimed,
     existing_submission,
 )
+
+logger = logging.getLogger(__name__)
 
 
 def _read(row: Row, *, include_input: bool = False) -> Task:
@@ -66,9 +73,19 @@ class PostgresTaskRepository(TaskRepository):
     def __init__(self, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self._sessions = session_factory
 
+    @asynccontextmanager
+    async def _transaction(self) -> AsyncIterator[AsyncSession]:
+        try:
+            async with self._sessions.begin() as session:
+                yield session
+        except (SQLAlchemyError, OSError) as exc:
+            # A driver error may contain the rejected row as well as bind values.
+            logger.error("Background task storage failed: %s", type(exc).__name__)
+            raise TaskUnavailable from None
+
     async def enqueue(self, task: Task, *, capacity: int) -> tuple[Task, bool]:
         workspace = task.scope.workspace_id
-        async with self._sessions.begin() as db:
+        async with self._transaction() as db:
             # Serialize only admissions for this workspace. Never hold a
             # database transaction during model, tool or approval work.
             await db.execute(
@@ -116,7 +133,7 @@ class PostgresTaskRepository(TaskRepository):
             .limit(1)
             .with_for_update(skip_locked=True)
         )
-        async with self._sessions.begin() as db:
+        async with self._transaction() as db:
             row = await db.scalar(statement)
             if row is None:
                 return None
@@ -125,7 +142,7 @@ class PostgresTaskRepository(TaskRepository):
             return work
 
     async def get(self, scope: TaskScope, task_id: str) -> Task | None:
-        async with self._sessions() as db:
+        async with self._transaction() as db:
             row = await db.scalar(
                 select(Row).where(
                     Row.workspace_id == scope.workspace_id,
@@ -152,7 +169,7 @@ class PostgresTaskRepository(TaskRepository):
         )
         if kind is not None:
             statement = statement.where(Row.kind == kind.value)
-        async with self._sessions() as db:
+        async with self._transaction() as db:
             return [_read(row) for row in await db.scalars(statement)]
 
     async def _change(
@@ -163,7 +180,7 @@ class PostgresTaskRepository(TaskRepository):
             statement = statement.where(
                 Row.workspace_id == scope.workspace_id, Row.owner == scope.owner
             )
-        async with self._sessions.begin() as db:
+        async with self._transaction() as db:
             row = await db.scalar(statement)
             if row is None:
                 return None
@@ -174,7 +191,7 @@ class PostgresTaskRepository(TaskRepository):
             return updated
 
     async def maintain(self, now: datetime) -> None:
-        async with self._sessions.begin() as db:
+        async with self._transaction() as db:
             await db.execute(
                 update(Row)
                 .where(

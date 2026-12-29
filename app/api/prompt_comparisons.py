@@ -5,14 +5,11 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request
 
-from app.audit.service import AuditActor, AuditService
+from app.audit.service import AuditActor
 from app.auth.models import APIKey
-from app.billing.entitlement import EntitlementService
 from app.core.container import (
-    provide_audit_service,
-    provide_entitlement_service,
     provide_prompt_comparison_repository,
-    provide_prompt_registry,
+    provide_prompt_comparison_runner,
 )
 from app.core.context import RequestContext
 from app.evals.prompt_comparison import PromptComparisonRunner, default_cases
@@ -21,7 +18,6 @@ from app.evals.prompt_comparison_repository import (
     PromptComparisonRepository,
 )
 from app.exceptions.base import AuthorizationError
-from app.prompts.service import PromptRegistryService
 from app.ratelimit.dependencies import require_rate_limit
 from app.schemas.prompt_comparison import (
     ComparisonDetail,
@@ -29,7 +25,6 @@ from app.schemas.prompt_comparison import (
     EvaluationCase,
     PromptComparisonRequest,
 )
-from app.services.agent_service import AgentService, get_agent_service
 
 router = APIRouter(prefix="/prompt-comparisons")
 Repository = Annotated[
@@ -69,14 +64,11 @@ async def compare_prompt_versions(
     body: PromptComparisonRequest,
     request: Request,
     key: Annotated[APIKey, Depends(_workspace_key)],
-    repository: Repository,
-    agents: Annotated[AgentService, Depends(get_agent_service)],
-    prompts: Annotated[PromptRegistryService, Depends(provide_prompt_registry)],
-    entitlement: Annotated[EntitlementService, Depends(provide_entitlement_service)],
-    audit: Annotated[AuditService, Depends(provide_audit_service)],
+    runner: Annotated[
+        PromptComparisonRunner, Depends(provide_prompt_comparison_runner)
+    ],
 ) -> ComparisonDetail:
     context: RequestContext = request.state.context
-    runner = PromptComparisonRunner(agents, prompts, repository, entitlement, audit)
     try:
         record = await runner.run(
             body,

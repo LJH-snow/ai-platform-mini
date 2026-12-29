@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from app.billing.service import PlanService
     from app.evals.agent_benchmark import AgentBenchmarkRunner
     from app.evals.multi_agent_compare import MultiAgentCompareRunner
+    from app.evals.prompt_comparison import PromptComparisonRunner
     from app.evals.prompt_comparison_repository import PromptComparisonRepository
     from app.mcp.manager import MCPToolManager
     from app.prompts.service import PromptRegistryService
@@ -608,6 +609,18 @@ def provide_prompt_comparison_repository() -> PromptComparisonRepository:
     if get_settings().auth_storage == "postgres":
         return PostgresPromptComparisonRepository(provide_session_factory())
     return InMemoryPromptComparisonRepository()
+
+
+def provide_prompt_comparison_runner() -> PromptComparisonRunner:
+    from app.evals.prompt_comparison import PromptComparisonRunner
+
+    return PromptComparisonRunner(
+        provide_agent_service(),
+        provide_prompt_registry(),
+        provide_prompt_comparison_repository(),
+        provide_entitlement_service(),
+        provide_audit_service(),
+    )
 
 
 @lru_cache

@@ -106,6 +106,7 @@ class TestLifespanErrorHandling:
 
                 # Engine should have been disposed internally
                 mock_engine.dispose.assert_awaited_once()
+                assert mock_create.call_args.kwargs.get("hide_parameters") is True
                 # Global engine should be cleared
                 assert get_engine() is None
 

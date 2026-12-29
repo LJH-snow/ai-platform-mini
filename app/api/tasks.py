@@ -23,8 +23,7 @@ from app.auth.providers import provide_workspace_service
 from app.core import container
 from app.core.context import RequestContext
 from app.core.settings import get_settings
-from app.evals.prompt_comparison import PromptComparisonRunner
-from app.exceptions.base import RateLimitError, ValidationError
+from app.exceptions.base import TaskUnavailable, ValidationError
 from app.ratelimit.dependencies import require_rate_limit
 from app.schemas.agent import AgentRunRequest, AgentRunResponse
 from app.schemas.tasks import TaskDetail, TaskRequest, TaskSummary
@@ -32,8 +31,8 @@ from app.services.agent_service import AgentRunOutcome
 from app.tasks.execution import TaskRunner
 from app.tasks.models import Task, TaskKind
 from app.tasks.postgres import PostgresTaskRepository
-from app.tasks.repository import InMemoryTaskRepository, QueueFull, TaskRepository
-from app.tasks.service import TaskCenter, WorkersUnavailable
+from app.tasks.repository import InMemoryTaskRepository, TaskRepository
+from app.tasks.service import TaskCenter
 
 
 class _TaskRoute(APIRoute):
@@ -67,13 +66,7 @@ def build_task_center() -> TaskCenter:
     records = container.provide_agent_run_record_service()
     audit = container.provide_audit_service()
     agents = container.provide_agent_service()
-    comparisons = PromptComparisonRunner(
-        agents,
-        container.provide_prompt_registry(),
-        container.provide_prompt_comparison_repository(),
-        container.provide_entitlement_service(),
-        audit,
-    )
+    comparisons = container.provide_prompt_comparison_runner()
 
     async def publish(
         outcome: AgentRunOutcome,
@@ -112,7 +105,7 @@ def build_task_center() -> TaskCenter:
 def _center(request: Request) -> TaskCenter:
     service = getattr(request.app.state, "task_center", None)
     if not isinstance(service, TaskCenter):
-        raise HTTPException(status_code=503, detail="Background workers unavailable.")
+        raise TaskUnavailable
     return service
 
 
@@ -140,15 +133,7 @@ async def submit_task(
 ) -> TaskSummary:
     if len(request.headers.getlist("Idempotency-Key")) > 1:
         raise ValidationError("Expected one Idempotency-Key header.")
-    try:
-        queued = await center.submit(key, body, token)
-    except QueueFull:
-        request.state.rate_limit_reset_after = 5
-        raise RateLimitError("Workspace task queue is full.") from None
-    except WorkersUnavailable:
-        raise HTTPException(
-            status_code=503, detail="Background workers unavailable."
-        ) from None
+    queued = await center.submit(key, body, token)
     response.headers["Location"] = f"/api/v1/tasks/{queued.id}"
     return TaskSummary.model_validate(queued)
 
