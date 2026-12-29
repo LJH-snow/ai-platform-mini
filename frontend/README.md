@@ -4,6 +4,7 @@
 
 ## HR 演示重点
 
+- **任务中心**支持后台 Agent 和 Prompt 版本对比。在工作台或 Prompt Studio 提交后，可点击「查看任务」进入详情，或刷新后从左侧导航找回。演示和接口契约见[异步任务中心](../docs/roadmap/2026-12-29-sprint-m23-async-task-center.md)。
 - **Chat SSE**：普通对话，不执行工具调用，不展示 Agent Tool Trace 或 RAG 来源。
 - **Agent Run**：真实模型决策、工具调用、RAG 状态、回答增量和终态均来自后端事件。
 - **知识库问答**：从知识库页面进入时自动切换到 Agent Run，并启用受限 `RAG Agent preset`，先检索再回答。
@@ -20,6 +21,13 @@
 - **普通 Chat SSE 模式**：继续调用 `POST /v1/chat/completions?stream=true`，解析 `choices[0].delta.content` 并按增量显示回答。
 - **Agent Run 模式**：调用 `POST /api/v1/agent/runs/stream`，按真实 SSE 事件增量更新左侧回答与右侧 Trace；同步 `POST /api/v1/agent/runs` 客户端仍保留兼容。
 - Agent final answer 支持真实文本 `answer_delta`：每个 `delta` 来自显式 Agent final-answer `ChatService.chat_stream()` 的 provider chunk，前端按真实事件增量显示；普通 Chat SSE 行为保持不变。`assistant_message` 作为 legacy/非 streaming 兼容事件保留，也用于 Runtime 直接以工具结果完成（例如 calculator 捷径）时传递完整真实回答，不由前端拆分或伪造。
+
+### 后台执行与取消
+
+- 「后台运行」只提交当前输入，以及知识库预设和自动纠错设置。普通 Chat 不显示后台入口。Prompt Studio 的「后台对比」复用当前版本和评测集。
+- 每页展示 20 条记录，支持按类型切换。页面可见且存在未结束的任务时，每 3 秒查询一次列表。离开页面后停止查询，已提交的任务继续执行。切换工作空间时清除原页面和未完成的读取请求。
+- 取消需要二次确认。排队中可以直接取消，执行中会等待后端确认。审批阶段通过「查看审批」进入审批中心。已经进入保存阶段的任务不能取消。
+- 任务接收回执与业务结果分开展示。网络中断后，在同一提交组件内重试完全相同的输入会复用幂等键。离开页面后遇到不确定的提交状态，请先在任务列表核实。
 
 ### Agent Trace 与状态
 

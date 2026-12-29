@@ -13,6 +13,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
 - [核心能力](#核心能力)
 - [Agent 人工审批](#agent-人工审批)
 - [Agent 自我纠错](#agent-自我纠错)
+- [异步任务中心](#异步任务中心)
 - [Prompt 版本对比评测](#prompt-版本对比评测)
 - [前端平台](#前端平台)
 - [快速开始](#快速开始)
@@ -61,7 +62,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
   计费计划、审计日志；RAG 文档按租户隔离；Prompt、原始 Tool payload、Provider
   响应和敏感信息不公开。
 - 公开认证端点按 IP 限流（默认 20 次/分钟，可通过环境变量调整或关闭）。
-- **工程质量**：后端 111 个测试文件、1407 个测试用例（默认 1341 通过、66 个
+- **工程质量**：后端 115 个测试文件、1459 个测试用例（默认 1384 通过、75 个
   PostgreSQL 集成用例按需启用）+ 前端 Vitest/Playwright/a11y 门禁、真实浏览器
   验证、失败/超时/断连回归、多 Python 版本 CI 和 Code Review 记录。
 
@@ -93,7 +94,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
   （stdio 客户端）
 - **前端**：React 19 + TypeScript + Vite，Vitest/Playwright/axe
 - **可观测性**：OpenTelemetry（OTLP trace + metrics）、Jaeger、结构化 JSON 日志
-- **基础设施**：Docker Compose（5 服务）、GitHub Actions CI（4 个 job）
+- **基础设施**：Docker Compose（5 服务）、GitHub Actions CI（5 个 job）
 
 ## 架构总览
 
@@ -283,6 +284,39 @@ trace + metrics"]
 提示仅供下一次决策使用。会话不写入纠错提示，回放事件只提供原因代码、当前次数和上限。
 自动评测及多 Agent 子任务默认不启用此功能。实际模型能否给出有效修正取决于模型本身。
 
+### 异步任务中心
+
+使用工作空间账号登录后，可以把单次 Agent 运行或 Prompt 版本对比交给后台执行。
+提交后可以离开页面或刷新。点击提交回执中的「查看任务」，或从左侧导航进入「任务中心」。
+列表只显示当前空间内由你提交的任务。使用固定 Key 时，仅显示同一 Key 提交的任务。
+
+**本地体验**
+
+1. 用 `LLM_PROVIDER=mock` 启动后端。进入「对话工作台 → Agent Run 模式」，
+   输入 `演示后台任务`，点击「后台运行」。模拟模型会等待 12 秒，便于观察执行中状态。
+2. 保持默认单执行器，再提交一次任务。可以取消排队中的任务，也可以选择运行中的任务，
+   点击「取消任务」并确认。等待「已取消」后再核对结果。已经发生的用量和外部操作无法撤销。
+3. 输入 `演示人工审批` 可以查看等待审批、批准或拒绝后的状态。审批期间释放执行名额。
+   在审批中心处理这类任务，批准后接续原运行，不重复执行此前的步骤。
+4. 在「Prompt Studio → 版本对比评测」选好 Agent、版本和评测集，点击「后台对比」。
+   每题分两次执行。任务详情显示已评测次数，完整评测完成后可以打开逐题报告。
+
+后台 Agent 独立使用本次输入，保留知识库预设和纠错设置，不附带对话历史，也不修改当前会话。
+如需继续多轮对话，请使用原「运行 Agent」按钮。文档入库仍沿用原有专用队列。
+
+**存储与恢复**
+
+- 默认内存模式只在单进程内有效。设置 `AUTH_STORAGE=postgres` 后，服务启动时创建
+  `background_tasks` 表。待领取任务可跨重启保留，多个进程可以共享队列。
+- 原始输入只在排队期间由任务队列暂存，PostgreSQL 模式会将其写入私有 JSON 字段。
+  领取、取消或排队过期后清除该字段。请限制数据库和备份的访问权限。
+- 已开始的任务因进程中断而失去联系时，系统会标记中断，不自动重放可能已生效的工具。
+  确认实际执行情况后再决定是否重新提交。
+- 任务中心的记录保留 7 天，排队有效期 1 小时。任务详情与 Run 回放中的回答均经过
+  脱敏，最多显示 1,200 个字符。工作空间 Run 历史、评测报告和审批按各自原有权限访问。
+
+请求示例、幂等键、并发和取消规则见[异步任务中心契约](docs/roadmap/2026-12-29-sprint-m23-async-task-center.md)。
+
 ### RAG 检索增强与安全
 
 - 文档管线：Parser 工厂按扩展名路由
@@ -441,6 +475,7 @@ trace + metrics"]
 
 - **平台概览**：Provider / Agent Runtime / RAG 真实状态
 - **对话工作台**支持普通 Chat SSE、Agent Run、可选自动纠错和运行回放
+- **任务中心**支持后台执行、进度查看、取消、审批跳转和评测报告回看
 - **PDF 工作流**：上传 PDF → 人工审批 → 报告生成；历史任务查看、显式反馈、
   回退到当前任务
 - **知识库**：文档上传（6 种格式）、任务状态、文档列表/删除/预览、
@@ -541,12 +576,13 @@ pytest
 INTEGRATION_TEST=1 pytest
 ```
 
-GitHub Actions（`.github/workflows/ci.yml`）4 个 job：
+GitHub Actions 在 `.github/workflows/ci.yml` 中配置了 5 项检查。
 
 | Job | 内容 |
 | --- | --- |
 | `ci` | Python 3.14：ruff format/check + mypy + pytest（`INTEGRATION_TEST=1`） |
-| `compatibility-312` | Python 3.12 兼容性：ruff + pytest |
+| `compatibility-312` | Python 3.12 兼容性测试 |
+| `compatibility-313` | Python 3.13 兼容性测试 |
 | `rag-golden` | pgvector 服务 + mock embedder 跑 hybrid `--compare` 门禁（防平凡真） |
 | `e2e` | Playwright 端到端（注册 → Chat/Agent/RAG 流程，依赖 `ci`） |
 
@@ -570,6 +606,10 @@ GitHub Actions（`.github/workflows/ci.yml`）4 个 job：
 | POST | `/api/v1/chat/rag` | RAG 增强 chat（需 `RAG_ENABLED=true`） |
 | POST | `/api/v1/agent/runs` | 有界 Agent Run（同步 JSON） |
 | POST | `/api/v1/agent/runs/stream` | Agent SSE 流（生命周期事件 + 回答增量） |
+| POST | `/api/v1/tasks` | 提交后台 Agent 或 Prompt 对比，返回 202，支持 `Idempotency-Key` |
+| GET | `/api/v1/tasks` | 查询当前提交人的任务，支持 `kind`、`limit` 和 `offset` |
+| GET | `/api/v1/tasks/{id}` | 获取进度、结果摘要、运行或评测报告编号 |
+| POST | `/api/v1/tasks/{id}/cancel` | 取消排队任务或向执行中的任务发出取消请求 |
 | GET | `/api/v1/agent/approvals` | 当前空间的可见审批，支持 `status` 和 `limit`，默认最近 50 条 |
 | GET | `/api/v1/agent/approvals/{id}` | 审批详情、当前权限及受限参数预览 |
 | POST | `/api/v1/agent/approvals/{id}/approve` | 领取一次执行权并同步续跑，返回审批详情及运行摘要 |
@@ -901,6 +941,8 @@ ADMIN_API_KEYS=sk-admin-key-1
 AUTH_ENABLED=true
 AUTH_STORAGE=memory
 AGENT_APPROVAL_TTL_SECONDS=900
+TASK_WORKERS=1
+TASK_QUEUE_CAPACITY=20
 
 # 会话 / 工作流存储
 CONVERSATION_STORAGE=memory
@@ -1052,6 +1094,7 @@ app/
 ├── runs/            # Agent Run 记录与安全回放投影
 ├── schemas/         # Pydantic 请求/响应模型
 ├── services/        # 业务逻辑
+├── tasks/           # 异步任务状态、队列、后台执行和审批同步
 ├── tools/           # Tool Protocol/Registry/Executor + 内置工具
 ├── usage/           # Token 用量（repository/service/collector）
 ├── workflow_builder/ # 通用 Workflow Builder API/双存储/真实节点执行器
@@ -1066,7 +1109,7 @@ frontend/
 
 scripts/             # ingest / evaluate_rag / demo / 回填脚本
 docs/                # 路线图、设计文档、开发日志
-tests/               # 后端测试（111 个文件、1407 个用例）
+tests/               # 后端测试（115 个文件、1459 个用例）
 ```
 
 ## 设计原则
@@ -1209,3 +1252,5 @@ Sprint 1–M2 的逐条交付、学习总结与 Code Review 沉淀见
     入口与权限见[Agent 人工审批](#agent-人工审批)。
 29. **Sprint M22 Agent 自我纠错**支持按失败原因重新决策、拦截重复调用、按原预算续跑
     并回放纠错步骤。演示和停止条件见[Agent 自我纠错](#agent-自我纠错)。
+30. **Sprint M23 异步任务中心**支持单 Agent 和 Prompt 对比的后台排队、进度查询、
+    取消、审批恢复和结果回看。详见[异步任务中心](#异步任务中心)。
