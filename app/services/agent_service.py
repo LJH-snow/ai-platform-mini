@@ -25,6 +25,7 @@ from app.agents import (
     RunStatus,
     ToolCall,
 )
+from app.agents.models import is_token_count
 from app.agents.runtime import AGENT_QUOTA_FAILURE
 from app.api.redaction import sanitize_public_text
 from app.approvals.checkpoint import (
@@ -180,10 +181,10 @@ class _TokenTally:
     complete: bool = True
 
     def add(self, count: int | None) -> None:
-        if count is None:
-            self.complete = False
-        else:
+        if is_token_count(count):
             self.reported = (self.reported or 0) + count
+        else:
+            self.complete = False
 
     @property
     def total(self) -> int | None:
@@ -271,9 +272,8 @@ class _ChatServiceAgentModel:
         self.prompt_usage.add(response.prompt_tokens)
         self.completion_usage.add(response.completion_tokens)
         token_usage = None
-        if (
-            response.prompt_tokens is not None
-            and response.completion_tokens is not None
+        if is_token_count(response.prompt_tokens) and is_token_count(
+            response.completion_tokens
         ):
             token_usage = response.prompt_tokens + response.completion_tokens
         try:

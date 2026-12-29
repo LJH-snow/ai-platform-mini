@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
-from typing import Literal
+from typing import Literal, TypeGuard
 
 from app.tools.models import (
     ToolContext as ToolContext,
@@ -12,6 +12,11 @@ from app.tools.models import (
 
 type AgentMessageRole = Literal["user", "assistant", "tool", "feedback"]
 MAX_CORRECTIONS = 3
+
+
+def is_token_count(value: int | None) -> TypeGuard[int]:
+    """Never let a missing or invalid provider count offset known usage."""
+    return type(value) is int and value >= 0
 
 
 class CorrectionReason(StrEnum):

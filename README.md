@@ -61,7 +61,7 @@ Gateway、有界 Agent Runtime（Tool Calling）、RAG 检索增强、长期记�
   计费计划、审计日志；RAG 文档按租户隔离；Prompt、原始 Tool payload、Provider
   响应和敏感信息不公开。
 - 公开认证端点按 IP 限流（默认 20 次/分钟，可通过环境变量调整或关闭）。
-- **工程质量**：后端 111 个测试文件、1401 个测试用例（默认 1335 通过、66 个
+- **工程质量**：后端 111 个测试文件、1407 个测试用例（默认 1341 通过、66 个
   PostgreSQL 集成用例按需启用）+ 前端 Vitest/Playwright/a11y 门禁、真实浏览器
   验证、失败/超时/断连回归、多 Python 版本 CI 和 Code Review 记录。
 
@@ -776,7 +776,7 @@ GitHub Actions（`.github/workflows/ci.yml`）4 个 job：
 - `correction_started` 在纠错步骤发起模型决策前发送，包含 `correction.reason`、
   `attempt` 和 `limit`。同步结果及历史回放中对应 `events[].kind` 同名事件
 - 终态累计用量包含模型上报的流式回答用量。缺失总量时不可将前一步用量当成最终值
-- 用量账本会分别累加每次调用已上报的输入和输出 Token。后续缺报某一项不会清空先前的已知用量
+- 用量账本分别累加每次调用上报的有效输入和输出 Token。缺报或负数不会抵扣已有用量
 - Tool 事件只公开有限的 `argument_count`、`input_summary`、
   `output_summary` 和 `result_chars`；calculator 的 expression/result 经过
   长度限制与敏感信息清洗
@@ -1066,7 +1066,7 @@ frontend/
 
 scripts/             # ingest / evaluate_rag / demo / 回填脚本
 docs/                # 路线图、设计文档、开发日志
-tests/               # 后端测试（111 个文件、1401 个用例）
+tests/               # 后端测试（111 个文件、1407 个用例）
 ```
 
 ## 设计原则

@@ -368,15 +368,19 @@ def test_incomplete_second_decision_preserves_previous_known_charges(
     assert ledger["total_requests"] == 1
 
 
+@pytest.mark.parametrize("count", [None, -3])
 def test_partial_answer_stream_cannot_erase_decision_charges(
-    console: Console, monkeypatch: pytest.MonkeyPatch
+    console: Console, monkeypatch: pytest.MonkeyPatch, count: int | None
 ) -> None:
     original = console.provider.chat_stream
 
     async def partial(payload: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
         async for chunk in original(payload):
             if chunk["done"]:
-                chunk.pop("eval_count")
+                if count is None:
+                    chunk.pop("eval_count")
+                else:
+                    chunk["eval_count"] = count
             yield chunk
 
     monkeypatch.setattr(console.provider, "chat_stream", partial)
@@ -389,6 +393,33 @@ def test_partial_answer_stream_cannot_erase_decision_charges(
     assert terminal.get("cumulative_token_usage") is None
     # Two complete decisions and only the prompt count of the answer stream.
     assert console.http.get("/api/v1/usage").json()["total_tokens"] == 40
+
+
+def test_negative_usage_component_cannot_offset_known_charges(
+    console: Console, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = console.provider.chat
+
+    async def malformed(payload: dict[str, Any]) -> dict[str, Any]:
+        reply = await original(payload)
+        if len(console.provider.transcripts) == 2:
+            reply["eval_count"] = -3
+        return reply
+
+    monkeypatch.setattr(console.provider, "chat", malformed)
+    console.provider.replies = [
+        INVALID,
+        _tool("calculator", {"expression": "1+1"}),
+        FINAL,
+    ]
+    result = console.http.post(
+        RUN, json={"message": "test", "max_corrections": 2}
+    ).json()
+    assert result["stop_reason"] == "token_budget_exceeded"
+    assert result["usage"]["total_tokens"] is None
+    assert len(console.provider.transcripts) == 2
+    assert not any(event["kind"] == "tool_started" for event in result["events"])
+    assert console.http.get("/api/v1/usage").json()["total_tokens"] == 25
 
 
 def test_provider_error_in_correction_does_not_publish_a_partial_total(

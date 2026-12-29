@@ -155,6 +155,23 @@ async def test_changing_only_call_id_does_not_reexecute_failed_work() -> None:
     assert not result.state.steps[-1].tool_results
 
 
+@pytest.mark.parametrize(
+    ("reported", "limit", "charged", "total"),
+    [(2, 0, 6, 6), (None, 0, 4, None), (-1, 0, 4, None), (-1, 2, 4, None)],
+)
+async def test_rejected_decision_never_rolls_back_reported_usage(
+    reported: int | None, limit: int, charged: int, total: int | None
+) -> None:
+    script = Script([calculate("6 * 7"), AgentDecision(token_usage=reported)])
+    result = await runtime(script).run("test", max_corrections=limit)
+    assert result.stop_reason == StopReason.INVALID_DECISION
+    assert result.answer is None and result.token_usage == charged
+    assert not any(event.correction for event in result.events)
+    decisions = [e for e in result.events if e.kind == AgentEventKind.MODEL_DECISION]
+    assert [e.cumulative_token_usage for e in decisions] == [4, total]
+    assert result.events[-1].cumulative_token_usage == total
+
+
 async def test_multiple_distinct_failures_share_the_same_ceiling() -> None:
     script = Script(
         [

@@ -25,6 +25,7 @@ from app.agents.models import (
     StopReason,
     ToolCall,
     ToolResult,
+    is_token_count,
 )
 from app.agents.protocols import AgentModel, AgentTool, ToolContext
 from app.exceptions.base import QuotaExceededError, QuotaReservationError
@@ -273,7 +274,9 @@ class AgentRuntime:
                                 run_id=resolved_run_id,
                                 step_index=step_index,
                                 correction=correction,
-                                cumulative_token_usage=state.token_usage,
+                                cumulative_token_usage=state.token_usage
+                                if state.usage_complete
+                                else None,
                             )
                             model_state = with_feedback(state, correction)
                             # A synchronous observer may cancel at this boundary.
@@ -337,18 +340,20 @@ class AgentRuntime:
                     )
 
                 invalid_reason = self._validate_decision(decision)
-                correctable_decision = (
-                    invalid_reason is not None
-                    and max_corrections > 0
-                    and (decision.token_usage is None or decision.token_usage >= 0)
-                )
-                if correctable_decision:
+                correctable_decision = False
+                if invalid_reason is not None:
                     # A malformed decision must not expose or execute its payload.
+                    known_usage = is_token_count(decision.token_usage)
+                    correctable_decision = max_corrections > 0 and (
+                        decision.token_usage is None or known_usage
+                    )
                     decision = AgentDecision(
-                        token_usage=decision.token_usage,
-                        usage_complete=decision.usage_complete,
+                        token_usage=decision.token_usage if known_usage else None,
+                        usage_complete=known_usage and decision.usage_complete,
                     )
                 if not resuming:
+                    # A rejected decision still consumed its reported tokens.
+                    state.token_usage += decision.token_usage or 0
                     state.usage_complete = (
                         state.usage_complete and decision.usage_complete
                     )
@@ -360,9 +365,7 @@ class AgentRuntime:
                         step_index=step_index,
                         decision=decision,
                         cumulative_token_usage=(
-                            state.token_usage + (decision.token_usage or 0)
-                            if state.usage_complete
-                            else None
+                            state.token_usage if state.usage_complete else None
                         ),
                     )
                 if invalid_reason is not None and not correctable_decision:
@@ -375,8 +378,6 @@ class AgentRuntime:
                         error=invalid_reason,
                     )
 
-                if not resuming and decision.token_usage is not None:
-                    state.token_usage += decision.token_usage
                 step = AgentStep(
                     index=step_index, decision=decision, correction=correction
                 )
@@ -779,9 +780,8 @@ class AgentRuntime:
                     raise RuntimeError("streaming answer returned an invalid chunk")
                 if chunk.done and not received_usage:
                     received_usage = True
-                    if (
-                        chunk.prompt_tokens is not None
-                        and chunk.completion_tokens is not None
+                    if is_token_count(chunk.prompt_tokens) and is_token_count(
+                        chunk.completion_tokens
                     ):
                         state.token_usage += (
                             chunk.prompt_tokens + chunk.completion_tokens
@@ -1025,8 +1025,10 @@ class AgentRuntime:
             return "decision must contain an answer or at least one tool call"
         if decision.answer is not None and not decision.answer.strip():
             return "answer must not be empty"
-        if decision.token_usage is not None and decision.token_usage < 0:
-            return "token_usage must not be negative"
+        if decision.token_usage is not None and not is_token_count(
+            decision.token_usage
+        ):
+            return "token_usage must be a non-negative integer"
         return None
 
     @staticmethod
