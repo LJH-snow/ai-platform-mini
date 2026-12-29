@@ -426,10 +426,16 @@ class AgentRuntime:
                     )
                     if use_stream:
                         try:
-                            answer = await self._consume_answer_stream(
-                                events=events,
-                                state=state,
-                                step_index=step_index,
+                            # A provider may keep a context manager open across
+                            # yields. Read and close it in a single task.
+                            answer = await self._await_controlled(
+                                self._consume_answer_stream(
+                                    events=events,
+                                    state=state,
+                                    step_index=step_index,
+                                    effective_deadline=effective_deadline,
+                                    cancel_event=cancel_event,
+                                ),
                                 effective_deadline=effective_deadline,
                                 cancel_event=cancel_event,
                             )
@@ -762,15 +768,10 @@ class AgentRuntime:
         state.usage_complete = False
         received_usage = False
         try:
-            while True:
-                try:
-                    chunk = await self._await_controlled(
-                        anext(iterator),
-                        effective_deadline=effective_deadline,
-                        cancel_event=cancel_event,
-                    )
-                except StopAsyncIteration:
-                    break
+            async for chunk in iterator:
+                stop = self._check_stop(effective_deadline, cancel_event)
+                if stop is not None:
+                    raise _RuntimeStop(stop)
                 if not isinstance(chunk, AgentAnswerChunk):
                     raise RuntimeError("streaming answer returned an invalid chunk")
                 if chunk.done and not received_usage:

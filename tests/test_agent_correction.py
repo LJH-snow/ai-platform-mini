@@ -484,3 +484,35 @@ async def test_streaming_correction_obeys_total_usage_and_skips_extra_call_at_li
     if terminal == RunStatus.STOPPED:
         assert result.stop_reason == StopReason.TOKEN_BUDGET_EXCEEDED
         assert not any(e.kind == AgentEventKind.ANSWER for e in result.events)
+
+
+async def test_corrected_answer_chunks_and_cleanup_share_one_async_context() -> None:
+    from collections.abc import AsyncIterator
+    from contextvars import ContextVar
+
+    from app.agents import AgentAnswerChunk
+
+    active: ContextVar[str] = ContextVar("test_span", default="outside")
+    observed: list[str] = []
+
+    class Streaming(Script):
+        async def stream_answer(
+            self, state: AgentState
+        ) -> AsyncIterator[AgentAnswerChunk]:
+            token = active.set(state.run_id)
+            try:
+                yield AgentAnswerChunk(content="four")
+                observed.append(active.get())
+                yield AgentAnswerChunk(
+                    content="ty-two", done=True, prompt_tokens=1, completion_tokens=2
+                )
+            finally:
+                active.reset(token)
+
+    script = Streaming(
+        [AgentDecision(token_usage=1), AgentDecision(answer="ok", token_usage=1)]
+    )
+    result = await runtime(script).run("test", max_corrections=1, stream_answer=True)
+    assert result.status == RunStatus.COMPLETED
+    assert observed == [result.run_id]
+    assert active.get() == "outside"
