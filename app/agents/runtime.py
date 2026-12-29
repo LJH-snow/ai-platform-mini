@@ -391,15 +391,6 @@ class AgentRuntime:
                     )
                 ):
                     state.steps.append(step)
-                    self._append_event(
-                        events,
-                        recorder=recorder,
-                        kind=AgentEventKind.STEP_COMPLETED,
-                        run_id=resolved_run_id,
-                        step_index=step_index,
-                        include_result=False,
-                        include_recorder=False,
-                    )
                     return self._finish(
                         recorder=recorder,
                         state=state,
@@ -1158,6 +1149,8 @@ class AgentRuntime:
             recorder=recorder,
             events=events,
             run_id=state.run_id,
+            # Only the persisted terminal frame may announce a pending approval.
+            status=None if status is RunStatus.WAITING_APPROVAL else status,
         )
         if (
             status is RunStatus.COMPLETED
@@ -1214,6 +1207,7 @@ class AgentRuntime:
         recorder: RunTraceRecorderProtocol | None,
         events: list[AgentEvent],
         run_id: str,
+        status: RunStatus | None,
     ) -> None:
         """Close every started step before publishing the run terminal event."""
         started = {
@@ -1235,6 +1229,7 @@ class AgentRuntime:
                 kind=AgentEventKind.STEP_COMPLETED,
                 run_id=run_id,
                 step_index=step_index,
+                status=status,
                 include_result=False,
                 include_recorder=False,
             )

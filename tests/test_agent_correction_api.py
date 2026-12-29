@@ -196,6 +196,8 @@ def test_timed_out_correction_keeps_billed_usage_without_claiming_a_total(
             frames = _frames(response.text)
             assert frames[-1]["event"] == "run_timed_out"
             assert frames[-1].get("cumulative_token_usage") is None
+            assert frames[-2]["event"] == "step_completed"
+            assert frames[-2].get("status") == "timed_out"
     assert console.http.get("/api/v1/usage").json()["total_tokens"] == 30
 
 
@@ -293,6 +295,38 @@ def test_repeated_tool_request_is_planned_but_never_counted_twice(
     assert result["steps"][-1]["tool_names"] == ["calculator"]
     assert not result["steps"][-1].get("tool_calls")
     assert result["usage"]["total_tokens"] == 30
+
+
+@pytest.mark.parametrize("reason", ["repeated_tool_call", "token_budget_exceeded"])
+def test_a_blocked_correction_closes_the_step_without_a_phantom_invocation(
+    console: Console, reason: str
+) -> None:
+    repeated = reason == "repeated_tool_call"
+    body = {
+        "message": "test",
+        "max_corrections": 1,
+        "token_budget": 60 if repeated else 20,
+    }
+    call = _tool("calculator", {"expression": "2/0"})
+    for path in (RUN, RUN + "/stream"):
+        console.provider.replies = [call if repeated else INVALID, call]
+        response = console.http.post(path, json=body)
+        assert response.status_code == 200
+        if path == RUN:
+            data = response.json()
+            assert data["stop_reason"] == reason
+            assert not data["steps"][-1].get("tool_calls")
+        else:
+            frames = _frames(response.text)
+            assert frames[-1]["stop_reason"] == reason
+            assert frames[-2]["event"] == "step_completed"
+            assert frames[-2].get("status") == "stopped"
+            assert [e["event"] for e in frames if e.get("step_index") == 2] == [
+                "step_started",
+                "correction_started",
+                "step_planned",
+                "step_completed",
+            ]
 
 
 def test_unknown_usage_after_invalid_decision_stops_the_attempt(

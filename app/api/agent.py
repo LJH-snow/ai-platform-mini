@@ -798,7 +798,8 @@ def _to_tool_call_summaries(
     if (
         not step.tool_results
         and events
-        and events[-1].stop_reason == StopReason.REPEATED_TOOL_CALL
+        and events[-1].stop_reason
+        in {StopReason.REPEATED_TOOL_CALL, StopReason.TOKEN_BUDGET_EXCEEDED}
     ):
         # A blocked decision was planned, but no tool ran in this step.
         return None
