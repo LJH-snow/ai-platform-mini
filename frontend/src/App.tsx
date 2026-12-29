@@ -1915,7 +1915,7 @@ function WorkspaceApp({
                   {ragPreset ? '知识库问答会先检索资料，再根据来源回答。' : null}
                   {maxCorrections > 0
                     ? '纠错占用本次运行的步数和 Token，超时与审批规则不变。'
-                    : '开启后，Agent 可在决策格式、工具输入或检索出错时重新规划。'}
+                    : '开启后，Agent 可修正决策格式或工具输入，也能在检索无匹配时改写查询。'}
                 </>
               )}
             </p>
@@ -1926,7 +1926,9 @@ function WorkspaceApp({
 
             {messages.length === 0 ? (
               <div className="emptyState">
-                <div className="emptyIcon">A</div>
+                <div className="emptyIcon" aria-hidden="true">
+                  A
+                </div>
                 <h3>{mode === 'chat' ? '开始一段普通对话' : '运行一次真实 Agent'}</h3>
                 <p>
                   {mode === 'chat'

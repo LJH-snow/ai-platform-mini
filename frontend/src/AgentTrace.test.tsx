@@ -286,7 +286,15 @@ describe('Agent Trace integration', () => {
     await user.click(screen.getByRole('button', { name: 'Agent Run 模式' }))
     const policy = screen.getByRole('combobox', { name: '自动纠错' })
     expect(policy).toHaveValue('0')
+    await user.tab()
+    expect(policy).toHaveFocus()
+    expect(policy).toHaveAccessibleDescription(/检索无匹配/)
+    expect(within(screen.getByRole('article', { name: '会话' })).getByText('A')).toHaveAttribute(
+      'aria-hidden',
+      'true',
+    )
     await user.selectOptions(policy, '2')
+    expect(policy).toHaveAccessibleDescription(/步数和 Token/)
     await user.type(screen.getByLabelText('输入消息'), '请计算')
     await user.click(screen.getByRole('button', { name: '运行 Agent' }))
     const request = controlled.getRequest()
