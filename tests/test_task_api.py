@@ -1,0 +1,429 @@
+"""Authenticated submission, progress, approvals and cancellation end to end."""
+
+import asyncio
+import threading
+import time
+from collections.abc import Iterator
+from dataclasses import dataclass
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from app.auth.dependencies import provide_api_key_service
+from app.core import container
+from app.core.settings import get_settings
+from app.exceptions.base import ProviderError
+from app.main import app
+from app.providers.mock import MockProvider
+
+TASKS = "/api/v1/tasks"
+REPORTS = "/api/v1/benchmarks/prompt-comparisons"
+APPROVALS = "/api/v1/agent/approvals"
+
+
+class ControlledProvider(MockProvider):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+        self.blocked = threading.Event()
+        self.release = threading.Event()
+        self.cancelled = threading.Event()
+
+    async def chat(self, payload: dict[str, Any]) -> dict[str, Any]:
+        message = str(payload["messages"][-1]["content"])
+        self.calls.append(message)
+        if "FAIL_PRIVATE" in message:
+            raise ProviderError("PRIVATE_PROVIDER_FAULT")
+        if "BLOCK_PRIVATE" in message:
+            self.blocked.set()
+            try:
+                while not self.release.is_set():
+                    await asyncio.sleep(0.005)
+            except asyncio.CancelledError:
+                self.cancelled.set()
+                raise
+        return await super().chat(payload)
+
+
+@dataclass
+class Session:
+    http: TestClient
+    provider: ControlledProvider
+    workspace: str
+    headers: dict[str, str]
+
+    def submit(
+        self, message: str, *, headers: dict[str, str] | None = None, **extra: object
+    ) -> dict[str, Any]:
+        res = self.http.post(
+            TASKS, headers=headers or self.headers, json=agent(message, **extra)
+        )
+        assert res.status_code == 202, res.text
+        return dict(res.json())
+
+    def wait(
+        self, task_id: str, status: str, headers: dict[str, str] | None = None
+    ) -> dict[str, Any]:
+        deadline = time.monotonic() + 6
+        while True:
+            response = self.http.get(
+                f"{TASKS}/{task_id}", headers=headers or self.headers
+            )
+            assert response.status_code == 200, response.text
+            record = response.json()
+            if record["status"] == status:
+                return dict(record)
+            assert time.monotonic() < deadline, record
+            time.sleep(0.02)
+
+    def comparison(self, *questions: str) -> dict[str, object]:
+        url = "/api/v1/prompts/answer-style"
+        for text in ["PRIVATE_BASE", "PRIVATE_CANDIDATE"]:
+            assert (
+                self.http.post(
+                    f"{url}/versions", headers=self.headers, json={"content": text}
+                ).status_code
+                == 201
+            )
+        assert self.http.post(
+            f"{url}/activate", headers=self.headers, json={"version": 1}
+        ).is_success
+        item = self.http.post(
+            "/api/v1/agents",
+            headers=self.headers,
+            json={
+                "name": "Task evaluator",
+                "model": "mock-model",
+                "prompt_ref": "answer-style@1",
+                "tool_names": ["calculator"],
+                "max_steps": 4,
+                "temperature": 0.3,
+            },
+        )
+        assert item.status_code == 201, item.text
+        return {
+            "kind": "prompt_comparison",
+            "input": {
+                "agent_id": item.json()["id"],
+                "prompt_name": "answer-style",
+                "baseline_version": 1,
+                "candidate_version": 2,
+                "cases": [{"message": text} for text in questions],
+            },
+        }
+
+
+def register(http: TestClient, name: str) -> dict[str, Any]:
+    response = http.post(
+        "/api/v1/auth/register",
+        json={
+            "email": f"{name}@example.org",
+            "display_name": name,
+            "password": "testing123",
+        },
+    )
+    assert response.status_code == 201, response.text
+    return dict(response.json())
+
+
+def agent(message: str, **extra: object) -> dict[str, object]:
+    return {"kind": "agent_run", "input": {"message": message, **extra}}
+
+
+@pytest.fixture
+def session(monkeypatch: pytest.MonkeyPatch) -> Iterator[Session]:
+    provider = ControlledProvider()
+    for k, v in {
+        "AUTH_STORAGE": "memory",
+        "CONVERSATION_STORAGE": "memory",
+        "MEMORY_STORAGE": "memory",
+        "WORKFLOW_STORAGE": "memory",
+        "LLM_PROVIDER": "mock",
+        "RAG_ENABLED": "false",
+        "TASK_QUEUE_CAPACITY": "2",
+        "TASK_WORKERS": "1",
+        "RATE_LIMIT_ENABLED": "false",
+        "API_KEYS": "legacy",
+        "INITIAL_API_KEY": "",
+        "ADMIN_API_KEYS": "",
+        "QUOTA_DAILY_TOKENS": "0",
+    }.items():
+        monkeypatch.setenv(k, v)
+    get_settings.cache_clear()
+    container.clear_container_cache()
+    app.dependency_overrides.pop(provide_api_key_service)
+    monkeypatch.setattr(container, "create_llm_provider", lambda: provider)
+    try:
+        with TestClient(app) as client:
+            owner = register(client, "owner")
+            try:
+                yield Session(
+                    client,
+                    provider,
+                    owner["workspace"]["id"],
+                    {"Authorization": f"Bearer {owner['api_key']}"},
+                )
+            finally:
+                provider.release.set()
+    finally:
+        get_settings.cache_clear()
+        container.clear_container_cache()
+
+
+def test_background_correction_reuses_runtime_and_charges_exactly_once(
+    session: Session,
+) -> None:
+    headers = {**session.headers, "Idempotency-Key": "one-logical-task"}
+    job = session.submit("演示自动纠错", headers=headers, max_corrections=2)
+    assert job["status"] == "queued" and job["kind"] == "agent_run"
+    assert "result" not in job and "input" not in job
+    done = session.wait(job["id"], "completed")
+    assert done["progress"]["current"] == 3
+    assert done["progress"]["corrections"] == 1
+    assert done["result"]["answer"] == "已修正计算式，6 × 7 = 42。"
+    assert done["result"]["total_tokens"] == 45
+    assert not done["result"]["replay_available"]
+    assert done["created_at"] <= done["started_at"] <= done["finished_at"]
+    again = session.submit("演示自动纠错", headers=headers, max_corrections=2)
+    assert again["id"] == job["id"] and again["status"] == "completed"
+    assert (
+        session.http.post(TASKS, headers=headers, json=agent("other")).status_code
+        == 409
+    )
+    assert len(session.provider.calls) == 3
+    assert (
+        session.http.get("/api/v1/usage", headers=session.headers).json()[
+            "total_tokens"
+        ]
+        == 45
+    )
+    public = session.http.get(TASKS, headers=session.headers)
+    assert len(public.json()) == 1
+    for forbidden in [
+        "42。",
+        "演示自动纠错",
+        "key_hash",
+        "fingerprint",
+        "requester_id",
+        "payload",
+        "feedback:",
+    ]:
+        assert forbidden not in public.text
+    assert (
+        session.http.post(f"{TASKS}/{job['id']}/cancel", headers=headers).status_code
+        == 409
+    )
+
+
+def test_queued_cancel_frees_capacity_and_running_cancel_reaches_provider(
+    session: Session,
+) -> None:
+    first = session.submit("BLOCK_PRIVATE")
+    assert session.provider.blocked.wait(3)
+    queued = session.submit("NEVER_RUN_PRIVATE")
+    full = session.http.post(TASKS, headers=session.headers, json=agent("over"))
+    assert full.status_code == 429
+    items = session.http.get(TASKS, headers=session.headers)
+    assert [item["status"] for item in items.json()] == ["queued", "running"]
+    assert "PRIVATE" not in items.text
+    for _ in range(2):
+        cancelled = session.http.post(
+            f"{TASKS}/{queued['id']}/cancel", headers=session.headers
+        )
+        assert (
+            cancelled.status_code == 200 and cancelled.json()["status"] == "cancelled"
+        )
+    third = session.submit("third")
+    stopping = session.http.post(
+        f"{TASKS}/{first['id']}/cancel", headers=session.headers
+    )
+    assert stopping.status_code == 200 and stopping.json()["status"] == "cancelling"
+    assert session.provider.cancelled.wait(3)
+    assert session.wait(first["id"], "cancelled")["result"] is None
+    assert session.wait(third["id"], "completed")["result"]["total_tokens"] == 15
+    assert len(session.provider.calls) == 2
+    assert "NEVER_RUN_PRIVATE" not in "".join(session.provider.calls)
+    assert (
+        session.http.get(TASKS + "?limit=1&offset=1", headers=session.headers).json()[
+            0
+        ]["id"]
+        == queued["id"]
+    )
+
+
+def test_member_and_workspace_isolation_and_revocation_before_claim(
+    session: Session,
+) -> None:
+    other = register(session.http, "other")
+    members = f"/api/v1/workspaces/{session.workspace}/members"
+    assert session.http.post(
+        members,
+        headers=session.headers,
+        json={"email": "other@example.org", "role": "member"},
+    ).is_success
+    account = {"Authorization": f"Bearer {other['api_key']}"}
+    member = {**account, "X-Workspace-Id": session.workspace}
+    first = session.submit("BLOCK_PRIVATE")
+    assert session.provider.blocked.wait(3)
+    queued = session.submit("MUST_NOT_RUN", headers=member)
+    path = f"{TASKS}/{queued['id']}"
+    for outsider in (session.headers, account):
+        assert session.http.get(path, headers=outsider).status_code == 404
+        assert session.http.post(path + "/cancel", headers=outsider).status_code == 404
+        assert all(
+            r["id"] != queued["id"]
+            for r in session.http.get(TASKS, headers=outsider).json()
+        )
+    assert session.http.put(
+        f"{members}/{other['user']['id']}",
+        headers=session.headers,
+        json={"role": "viewer"},
+    ).is_success
+    assert (
+        session.http.post(TASKS, headers=member, json=agent("read-only")).status_code
+        == 403
+    )
+    assert session.http.post(path + "/cancel", headers=member).status_code == 403
+    session.provider.release.set()
+    session.wait(first["id"], "completed")
+    assert (
+        session.wait(queued["id"], "failed", member)["error_code"] == "access_revoked"
+    )
+    assert len(session.provider.calls) == 1
+
+
+@pytest.mark.parametrize("approve", [True, False])
+def test_background_approvals_leave_the_worker_free_and_follow_the_original_run(
+    session: Session,
+    approve: bool,
+) -> None:
+    job = session.submit("演示人工审批")
+    waiting = session.wait(job["id"], "waiting_approval")
+    assert waiting["result"]["total_tokens"] == 15 and not waiting["finished_at"]
+    approval_id = waiting["result"]["approval_id"]
+    path = f"{TASKS}/{job['id']}"
+    assert (
+        session.http.post(path + "/cancel", headers=session.headers).status_code == 409
+    )
+    session.wait(session.submit("independent")["id"], "completed")
+    action = "approve" if approve else "reject"
+    decided = session.http.post(
+        f"{APPROVALS}/{approval_id}/{action}", headers=session.headers, json={}
+    )
+    assert decided.status_code == 200, decided.text
+    final = session.wait(job["id"], "completed" if approve else "stopped")
+    assert final["result"]["run_id"] == waiting["result"]["run_id"]
+    assert not final["result"]["approval_id"]
+    if approve:
+        assert final["progress"]["current"] == 2
+        assert "step_count" not in decided.text
+        assert (
+            final["result"]["total_tokens"] == 30 and "10" in final["result"]["answer"]
+        )
+    else:
+        assert final["result"]["stop_reason"] == "approval_rejected"
+        assert final["result"]["answer"] is None
+    assert "sum([" not in session.http.get(path, headers=session.headers).text
+    assert (
+        session.http.get(TASKS, headers=session.headers).json()[-1]["status"]
+        == final["status"]
+    )
+
+
+def test_comparison_progress_and_reusable_report(session: Session) -> None:
+    request = session.comparison("PRIVATE_FIRST", "BLOCK_PRIVATE")
+    job = session.http.post(TASKS, headers=session.headers, json=request)
+    assert job.status_code == 202, job.text
+    assert session.provider.blocked.wait(3)
+    task_id = job.json()["id"]
+    running = session.wait(task_id, "running")
+    assert running["progress"]["current"] == 2 and running["progress"]["total"] == 4
+    session.provider.release.set()
+    complete = session.wait(task_id, "completed")
+    assert complete["progress"]["current"] == 4
+    assert complete["result"]["total_tokens"] == 60
+    report = session.http.get(
+        f"{REPORTS}/{complete['result']['comparison_id']}", headers=session.headers
+    )
+    assert report.status_code == 200 and len(report.json()["cases"]) == 2
+    assert "PRIVATE" not in report.text + str(complete)
+    assert (
+        session.http.get("/api/v1/usage", headers=session.headers).json()[
+            "total_tokens"
+        ]
+        == 60
+    )
+
+
+def test_cancelled_comparison_publishes_no_partial_report_or_extra_calls(
+    session: Session,
+) -> None:
+    request = session.comparison("PRIVATE_FIRST", "BLOCK_PRIVATE", "SKIP_THIS")
+    job = session.http.post(TASKS, headers=session.headers, json=request)
+    assert job.status_code == 202, job.text
+    assert session.provider.blocked.wait(3)
+    task_id = job.json()["id"]
+    assert session.http.post(
+        f"{TASKS}/{task_id}/cancel", headers=session.headers
+    ).is_success
+    assert session.provider.cancelled.wait(3)
+    final = session.wait(task_id, "cancelled")
+    assert final["progress"]["current"] == 2 and final["progress"]["total"] == 6
+    assert not final["result"] and len(session.provider.calls) == 3
+    assert not session.http.get(REPORTS, headers=session.headers).json()
+    assert (
+        session.http.get("/api/v1/usage", headers=session.headers).json()[
+            "total_tokens"
+        ]
+        == 30
+    )
+
+
+def test_failures_are_bounded_and_private(session: Session) -> None:
+    task = session.submit("FAIL_PRIVATE")
+    failed = session.wait(task["id"], "failed")
+    assert failed["error_code"] == "provider_failed" and failed["result"] is None
+    assert "PRIVATE" not in str(failed)
+    assert (
+        session.http.get(TASKS, headers={"Authorization": "Bearer legacy"}).status_code
+        == 403
+    )
+    assert session.http.get(TASKS).status_code == 401
+    assert (
+        session.http.get(TASKS + "/not-an-id", headers=session.headers).status_code
+        == 422
+    )
+    assert (
+        session.http.get(TASKS + "?limit=101", headers=session.headers).status_code
+        == 422
+    )
+    assert (
+        session.http.post(
+            TASKS,
+            headers={**session.headers, "Idempotency-Key": "bad key"},
+            json=agent("test"),
+        ).status_code
+        == 422
+    )
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        agent("   "),
+        agent("PRIVATE", max_corrections=4),
+        agent("PRIVATE", thread_id="secret"),
+        {"kind": "unknown", "input": {"message": "PRIVATE"}},
+        {"kind": "prompt_comparison", "input": {"cases": []}},
+        {**agent("PRIVATE"), "workspace_id": "bad"},
+    ],
+)
+def test_invalid_tasks_are_rejected_without_echoing_input(
+    session: Session, body: dict[str, object]
+) -> None:
+    response = session.http.post(TASKS, headers=session.headers, json=body)
+    assert response.status_code == 422
+    assert "PRIVATE" not in response.text
+    assert session.http.get(TASKS, headers=session.headers).json() == []
+    assert session.provider.calls == []

@@ -24,6 +24,8 @@ from app.api.openai import router as openai_router
 from app.api.prompts import router as prompts_router
 from app.api.rag import router as rag_router
 from app.api.runs import router as runs_router
+from app.api.tasks import build_task_center
+from app.api.tasks import router as tasks_router
 from app.api.tools import router as tools_router
 from app.api.usage import router as usage_router
 from app.api.workflow_builder import router as workflow_builder_router
@@ -77,6 +79,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     ingestion_queue: RAGIngestionQueue | None = None
     workflow_checkpointer: PostgresWorkflowCheckpointer | None = None
     approval_worker: asyncio.Task[None] | None = None
+    task_center = None
     db_initialized = False
 
     try:
@@ -134,6 +137,9 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
 
         await _bootstrap_keys(settings)
+        task_center = build_task_center()
+        await task_center.pool.start()
+        app.state.task_center = task_center
         approval_worker = asyncio.create_task(_expire_approvals())
         yield
     except Exception:
@@ -145,6 +151,14 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         # BaseException.  Use a nested try/finally to guarantee it.
         cancellation: asyncio.CancelledError | None = None
         try:
+            if task_center is not None:
+                app.state.task_center = None
+                try:
+                    await task_center.pool.stop()
+                except asyncio.CancelledError as exc:
+                    cancellation = exc
+                except Exception:
+                    logger.exception("Failed to stop background tasks.")
             if approval_worker is not None:
                 approval_worker.cancel()
                 try:
@@ -329,6 +343,7 @@ def create_app() -> FastAPI:
     app.include_router(multi_agent_router)
     app.include_router(agent_router)
     app.include_router(approvals_router)
+    app.include_router(tasks_router)
     app.include_router(openai_router)
     app.include_router(rag_router)
     app.include_router(runs_router)

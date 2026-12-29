@@ -53,6 +53,7 @@ class Execution:
         self.cancel_event = asyncio.Event()
         self.interrupted = False
         self.sealed = False
+        self.recheck: Callable[[], Awaitable[None]] | None = None
 
     def observe(self, event: AgentEvent) -> None:
         if not event.step_index:
@@ -91,11 +92,15 @@ class Execution:
     async def report(self, completed: int, total: int) -> None:
         self.progress = TaskProgress(stage="evaluation", current=completed, total=total)
         await self.pulse()
+        if self.recheck:
+            await self.recheck()
 
     async def seal(self) -> None:
         """Do not publish an answer, report or approval after accepting cancel."""
         if self.cancel_event.is_set():
             raise Cancelled
+        if self.recheck:
+            await self.recheck()
         if not await self._store.seal(self.id, self.progress, utcnow()):
             raise Cancelled
         self.sealed = True

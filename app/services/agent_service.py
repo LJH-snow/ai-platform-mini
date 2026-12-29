@@ -590,6 +590,7 @@ class AgentService:
         message: str,
         context: RequestContext,
         api_key: APIKey,
+        cancel_event: asyncio.Event | None = None,
     ) -> AgentRunOutcome:
         """Substitute one pinned prompt layer without modifying live settings."""
         if (
@@ -611,7 +612,11 @@ class AgentService:
         if protocol_only:
             config = replace(config, _protocol=prompt_content)
         return await self._run_traced(
-            request, context=context, api_key=api_key, evaluation=config
+            request,
+            context=context,
+            api_key=api_key,
+            evaluation=config,
+            cancel_event=cancel_event,
         )
 
     async def run(

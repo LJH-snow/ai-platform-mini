@@ -6,7 +6,6 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.agents.models import RunStatus, StopReason
 from app.api.agent import publish_agent_segment
 from app.approvals.checkpoint import AgentCheckpoint
 from app.approvals.repository import ApprovalRecord
@@ -32,7 +31,7 @@ from app.core.container import (
 from app.core.context import RequestContext
 from app.exceptions.base import ConflictError, ValidationError
 from app.ratelimit.dependencies import require_rate_limit
-from app.schemas.agent import AgentRunResponse
+from app.schemas.agent import AgentRunResponse, ResumeResult
 from app.services.agent_run_record_service import AgentRunRecordService
 from app.services.agent_service import AgentService, get_agent_service
 
@@ -64,15 +63,6 @@ class ApprovalSummary(BaseModel):
     decided_at: datetime | None
     can_approve: bool
     can_reject: bool
-
-
-class ResumeResult(BaseModel):
-    run_id: str
-    status: RunStatus
-    stop_reason: StopReason
-    answer: str | None
-    approval_id: str | None
-    total_tokens: int | None
 
 
 class ApprovalDetail(ApprovalSummary):

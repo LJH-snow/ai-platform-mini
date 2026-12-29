@@ -12,13 +12,12 @@ from app.approvals.checkpoint import AgentCheckpoint
 from app.approvals.code_policy import can_review_code
 from app.approvals.repository import ApprovalRecord, ApprovalRepository
 from app.audit.service import AuditActor, AuditService
-from app.auth.identity import IdentityContext
+from app.auth.deferred import resolve_requester
 from app.auth.models import APIKey
 from app.auth.service import APIKeyService
 from app.auth.workspace_service import WorkspaceService
 from app.core.context import RequestContext
 from app.exceptions.base import (
-    AuthenticationError,
     AuthorizationError,
     ConflictError,
 )
@@ -296,8 +295,13 @@ class ApprovalService:
                 raise AuthorizationError(
                     "The approved invocation is no longer reviewable."
                 )
-            context, key = await _requester_context(
-                item, checkpoint, keys, workspaces, request_id
+            context, key = await resolve_requester(
+                key_hash=checkpoint.key_hash,
+                requester_id=item.requester_id,
+                workspace_id=item.workspace_id,
+                request_id=request_id,
+                keys=keys,
+                workspaces=workspaces,
             )
             response = await resume(checkpoint, context, key)
             tool_calls = (
@@ -315,6 +319,12 @@ class ApprovalService:
                 else None,
                 "approval_id": response.approval_id,
                 "total_tokens": response.usage.total_tokens,
+                # Internal counters let a paused task catch up after a restart.
+                # The public approval projection remains unchanged.
+                "step_count": max((step.index for step in response.steps), default=0),
+                "correction_count": sum(
+                    event.correction is not None for event in response.events
+                ),
             }
         except BaseException:
             await self._finish(item, actor, False, None)
@@ -338,30 +348,3 @@ class ApprovalService:
         ):
             raise ConflictError("Approval state changed.")
         await self._record(item, "approved" if success else "failed", actor)
-
-
-async def _requester_context(
-    item: ApprovalRecord,
-    checkpoint: AgentCheckpoint,
-    keys: APIKeyService,
-    workspaces: WorkspaceService,
-    request_id: str,
-) -> tuple[RequestContext, APIKey]:
-    try:
-        key = await keys.validate_hash(checkpoint.key_hash)
-    except AuthenticationError:
-        raise AuthorizationError(
-            "The requesting credential is no longer active."
-        ) from None
-    if key.user_id != item.requester_id or (
-        key.workspace_id != item.workspace_id and not key.can_switch_workspace
-    ):
-        raise AuthorizationError("The requesting credential is no longer valid here.")
-    role = await workspaces.require_role(item.workspace_id, item.requester_id)
-    if role == "viewer":
-        raise AuthorizationError("The requester no longer has write access.")
-    key = replace(key, workspace_id=item.workspace_id)
-    identity = IdentityContext(
-        item.requester_id, item.workspace_id, key.id, key.key, role
-    )
-    return RequestContext(request_id, key.key, key.name, identity), key

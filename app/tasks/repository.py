@@ -163,6 +163,8 @@ class TaskRepository(ABC):
         status: TaskStatus,
         result: TaskResult,
         now: datetime,
+        *,
+        progress: TaskProgress | None = None,
     ) -> Task | None:
         def transition(item: Task) -> Task | None:
             if (
@@ -172,7 +174,9 @@ class TaskRepository(ABC):
                 or item.result.run_id != result.run_id
             ):
                 return None
-            return _outcome(item, status, now, result)
+            return _outcome(
+                replace(item, progress=progress or item.progress), status, now, result
+            )
 
         return await self._change(task_id, scope, transition)
 

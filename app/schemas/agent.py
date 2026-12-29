@@ -263,3 +263,12 @@ class AgentStreamEvent(BaseModel):
     cached: bool | None = None
     error_code: AgentToolErrorCode | None = None
     rag: AgentRAGToolSummary | None = None
+
+
+class ResumeResult(BaseModel):
+    run_id: str
+    status: RunStatus
+    stop_reason: StopReason
+    answer: str | None
+    approval_id: str | None
+    total_tokens: int | None

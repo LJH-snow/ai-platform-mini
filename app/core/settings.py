@@ -54,6 +54,8 @@ class Settings(BaseSettings):
     conversation_history_summary_max_chars: int = Field(default=2000, ge=100, le=20000)
 
     agent_approval_ttl_seconds: int = Field(default=900, ge=1, le=86400)
+    task_workers: int = Field(default=1, ge=1, le=8)
+    task_queue_capacity: int = Field(default=20, ge=1, le=200)
 
     rate_limit_enabled: bool = True
     rate_limit_per_minute: int = 60

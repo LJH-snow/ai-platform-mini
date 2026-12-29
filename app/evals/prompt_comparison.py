@@ -8,7 +8,7 @@ import json
 import math
 import time
 from statistics import fmean
-from typing import Literal
+from typing import Literal, Protocol
 
 from app.agents.models import RunStatus, StopReason, ToolResult
 from app.audit.service import AuditActor, AuditService
@@ -185,6 +185,17 @@ def _change(
     return "regression" if a.passed else "improvement"
 
 
+class ComparisonControl(Protocol):
+    """Optional batch lifecycle for a caller that owns cancellation."""
+
+    @property
+    def cancel_event(self) -> asyncio.Event: ...
+
+    async def report(self, completed: int, total: int) -> None: ...
+
+    async def seal(self) -> None: ...
+
+
 class PromptComparisonRunner:
     def __init__(
         self,
@@ -207,6 +218,7 @@ class PromptComparisonRunner:
         context: RequestContext,
         api_key: APIKey,
         actor: AuditActor,
+        control: ComparisonControl | None = None,
     ) -> PromptComparisonRecord:
         identity = context.identity
         if identity is None or not identity.workspace_id:
@@ -227,14 +239,26 @@ class PromptComparisonRunner:
             raise ValidationError("Prompt content cannot be empty.")
         cases = body.cases if body.cases is not None else default_cases()
         pairs: list[PairedOutcome] = []
+        total = 2 * len(cases)
+        if control:
+            await control.report(0, total)
         for index, case in enumerate(cases, 1):
             # Alternate which version runs first to spread cold-start latency.
-            outcomes = [
-                await self._evaluate(
-                    config, body.prompt_name, prompt, case, context, api_key
+            outcomes = []
+            for prompt in prompts if index % 2 else prompts[::-1]:
+                outcomes.append(
+                    await self._evaluate(
+                        config,
+                        body.prompt_name,
+                        prompt,
+                        case,
+                        context,
+                        api_key,
+                        control.cancel_event if control else None,
+                    )
                 )
-                for prompt in (prompts if index % 2 else prompts[::-1])
-            ]
+                if control:
+                    await control.report(2 * len(pairs) + len(outcomes), total)
             a, b = outcomes if index % 2 else outcomes[::-1]
             pairs.append(
                 PairedOutcome(
@@ -260,6 +284,8 @@ class PromptComparisonRunner:
         }
         # Keep the persistence boundary allowlisted. Never dump the request,
         # the runtime state, model answers, tool payloads or prompt layers.
+        if control:
+            await control.seal()
         saved = await self._repository.save(
             PromptComparisonRecord(
                 workspace_id=workspace,
@@ -300,6 +326,7 @@ class PromptComparisonRunner:
         case: EvaluationCase,
         context: RequestContext,
         api_key: APIKey,
+        cancel_event: asyncio.Event | None = None,
     ) -> EvaluationOutcome:
         start = time.monotonic()
         try:
@@ -310,6 +337,7 @@ class PromptComparisonRunner:
                 message=case.message,
                 context=context,
                 api_key=api_key,
+                cancel_event=cancel_event,
             )
         except (ProviderError, RAGError, TimeoutError):
             # Provider failures count as a failed case. Permission, quota,
