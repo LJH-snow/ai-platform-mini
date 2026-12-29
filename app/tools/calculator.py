@@ -3,9 +3,8 @@ from __future__ import annotations
 import ast
 import math
 from collections.abc import Mapping
-from enum import StrEnum
 
-from app.tools.models import ToolContext
+from app.tools.models import ToolContext, ToolInputError
 
 _MAX_EXPRESSION_LENGTH = 256
 _MAX_AST_NODES = 64
@@ -14,11 +13,15 @@ _MAX_ABSOLUTE_VALUE = 1e100
 _MAX_EXPONENT = 100
 
 
-class CalculationError(StrEnum):
+class CalculationError(ToolInputError):
     """Preserve the direct tool's string contract while signaling invalid input."""
 
     INVALID_EXPRESSION = "Calculator error: invalid expression."
     DIVISION_BY_ZERO = "Calculator error: division by zero."
+
+    @property
+    def error_code(self) -> str:
+        return "invalid_calculation"
 
 
 class CalculatorTool:

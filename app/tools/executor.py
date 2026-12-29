@@ -14,13 +14,13 @@ from app.observability.tracing import (
     set_span_duration_ms,
     set_span_error,
 )
-from app.tools.calculator import CalculationError
 from app.tools.models import (
     JSONValue,
     RiskLevel,
     ToolContext,
     ToolExecutionResult,
     ToolExecutionStatus,
+    ToolInputError,
 )
 from app.tools.registry import ToolRegistry
 
@@ -193,11 +193,11 @@ class ToolExecutor:
                 _EXECUTION_FAILED_MESSAGE,
             )
 
-        if isinstance(raw_output, CalculationError):
+        if isinstance(raw_output, ToolInputError):
             return self._failure(
                 tool_name,
                 ToolExecutionStatus.INVALID_ARGUMENTS,
-                "invalid_calculation",
+                raw_output.error_code,
                 raw_output.value,
             )
         try:

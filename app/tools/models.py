@@ -12,6 +12,7 @@ __all__ = [
     "ToolDescriptor",
     "ToolExecutionResult",
     "ToolExecutionStatus",
+    "ToolInputError",
 ]
 
 type JSONValue = (
@@ -30,6 +31,14 @@ class ToolContext:
 
 
 type JSONSchema = Mapping[str, object]
+
+
+class ToolInputError(StrEnum):
+    """A safe input failure for tools whose direct return type is a string."""
+
+    @property
+    def error_code(self) -> str:
+        return "invalid_tool_arguments"
 
 
 class RiskLevel(StrEnum):
