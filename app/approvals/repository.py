@@ -39,12 +39,27 @@ class ApprovalRecord:
     reviewable: bool = True
 
 
+@dataclass(frozen=True)
+class ApprovalOutcome:
+    """Fields needed for background task reconciliation, excluding private inputs."""
+
+    run_id: str
+    status: str
+    expires_at: datetime
+    decided_at: datetime | None
+    result: dict[str, object] | None = field(repr=False)
+
+
 class ApprovalRepository(Protocol):
     async def create(self, record: ApprovalRecord) -> None: ...
 
     async def get(
         self, workspace_id: str, approval_id: str
     ) -> ApprovalRecord | None: ...
+
+    async def task_outcomes(
+        self, workspace_id: str, requester_id: str, approval_ids: set[str]
+    ) -> dict[str, ApprovalOutcome]: ...
 
     async def list_records(
         self,
@@ -132,6 +147,24 @@ class InMemoryApprovalRepository:
         if record is None or record.workspace_id != workspace_id:
             return None
         return deepcopy(record)
+
+    async def task_outcomes(
+        self, workspace_id: str, requester_id: str, approval_ids: set[str]
+    ) -> dict[str, ApprovalOutcome]:
+        with self._lock:
+            return {
+                key: ApprovalOutcome(
+                    row.run_id,
+                    row.status,
+                    row.expires_at,
+                    row.decided_at,
+                    deepcopy(row.result),
+                )
+                for key in approval_ids
+                if (row := self._records.get(key)) is not None
+                and row.workspace_id == workspace_id
+                and row.requester_id == requester_id
+            }
 
     async def list_records(
         self,
@@ -278,6 +311,29 @@ class PostgresApprovalRepository:
         async with self._session_factory() as session:
             row = await session.scalar(statement)
             return _to_record(row) if row is not None else None
+
+    async def task_outcomes(
+        self, workspace_id: str, requester_id: str, approval_ids: set[str]
+    ) -> dict[str, ApprovalOutcome]:
+        table = ApprovalTable
+        statement = select(
+            table.id,
+            table.run_id,
+            table.status,
+            table.expires_at,
+            table.decided_at,
+            table.result,
+        ).where(
+            table.workspace_id == workspace_id,
+            table.requester_id == requester_id,
+            table.id.in_(approval_ids),
+        )
+        async with self._session_factory() as session:
+            rows = await session.execute(statement)
+            return {
+                key: ApprovalOutcome(run_id, status, expires_at, decided_at, result)
+                for key, run_id, status, expires_at, decided_at, result in rows
+            }
 
     async def list_records(
         self,

@@ -478,3 +478,40 @@ async def test_abandoned_scan_is_bounded_and_excludes_sensitive_data_and_finishe
     assert await repo.finish("other", second.id, status="approved", result={"ok": True})
     assert not await repo.finish("other", second.id, status="failed", result=None)
     assert await repo.abandoned(cutoff) == []
+
+
+async def test_task_polling_fetches_only_owned_outcomes_without_private_checkpoints(
+    repo: ApprovalRepository,
+) -> None:
+    first, second = _record(), _record()
+    other, foreign, omitted = (
+        _record(user="other"),
+        _record(workspace="another"),
+        _record(),
+    )
+    for record in (first, second, other, foreign, omitted):
+        await repo.create(record)
+    assert await repo.decide(
+        "team",
+        second.id,
+        decision="executing",
+        actor_id="reviewer",
+        feedback="private_feedback",
+        now=_NOW,
+    )
+    assert await repo.finish(
+        "team", second.id, status="approved", result={"answer": "safe"}
+    )
+    rows = await repo.task_outcomes(
+        "team", "owner", {first.id, second.id, other.id, foreign.id}
+    )
+    assert set(rows) == {first.id, second.id}
+    assert rows[first.id].status == "pending" and rows[first.id].result is None
+    assert not hasattr(rows[first.id], "checkpoint") and not hasattr(
+        rows[second.id], "feedback"
+    )
+    outcome = rows[second.id].result
+    assert outcome == {"answer": "safe"}
+    outcome["answer"] = "changed"
+    fresh = await repo.task_outcomes("team", "owner", {second.id})
+    assert fresh[second.id].result == {"answer": "safe"}

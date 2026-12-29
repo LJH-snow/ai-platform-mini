@@ -628,3 +628,79 @@ def test_persistence_error_cannot_escape_with_private_bind_parameters(
     assert "PRIVATE_INPUT_ON_ERROR" not in response.text + caplog.text
     assert response.json()["code"] == "TASK_UNAVAILABLE"
     assert not session.provider.calls
+
+
+def test_follow_multiple_approvals_without_polling_between_decisions(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    original = session.provider.chat
+
+    async def next_approval(payload: dict[str, Any]) -> dict[str, Any]:
+        reply = await original(payload)
+        if len(session.provider.calls) == 2:
+            reply["message"]["content"] = json.dumps(
+                {
+                    "type": "tool_call",
+                    "call_id": "again",
+                    "name": "code_executor",
+                    "arguments": {"code": "2+3"},
+                }
+            )
+        return reply
+
+    monkeypatch.setattr(session.provider, "chat", next_approval)
+    job = session.submit("演示人工审批")
+    pause = session.wait(job["id"], "waiting_approval")
+    first = pause["result"]["approval_id"]
+    outcome = session.http.post(
+        f"{APPROVALS}/{first}/approve", headers=session.headers, json={}
+    )
+    assert outcome.status_code == 200
+    second = outcome.json()["result"]["approval_id"]
+    assert second and second != first
+    assert session.http.post(
+        f"{APPROVALS}/{second}/approve", headers=session.headers, json={}
+    ).is_success
+    done = session.wait(job["id"], "completed")
+    assert done["result"]["run_id"] == pause["result"]["run_id"]
+    assert done["progress"]["current"] == 3
+    assert done["result"]["total_tokens"] == 45 and not done["result"]["approval_id"]
+    assert len(session.provider.calls) == 3
+
+
+def test_waiting_page_uses_one_scoped_query_and_handles_expiry(
+    session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from datetime import UTC, datetime, timedelta
+
+    from app.approvals import service as approvals
+    from app.approvals.repository import ApprovalOutcome, InMemoryApprovalRepository
+
+    ids = set()
+    for _ in range(2):
+        job = session.submit("演示人工审批")
+        task = session.wait(job["id"], "waiting_approval")
+        ids.add(task["result"]["approval_id"])
+    reads: list[set[str]] = []
+    original = InMemoryApprovalRepository.task_outcomes
+
+    async def track(
+        self: InMemoryApprovalRepository, space: str, user: str, refs: set[str]
+    ) -> dict[str, ApprovalOutcome]:
+        reads.append(refs)
+        return await original(self, space, user, refs)
+
+    monkeypatch.setattr(InMemoryApprovalRepository, "task_outcomes", track)
+    response = session.http.get(TASKS, headers=session.headers)
+    assert response.is_success and reads == [ids]
+    future = datetime.now(UTC) + timedelta(hours=2)
+    monkeypatch.setattr(approvals, "_now", lambda: future)
+    assert all(
+        row["status"] == "stopped"
+        for row in session.http.get(TASKS, headers=session.headers).json()
+    )
+    expired = session.wait(job["id"], "stopped")
+    assert expired["result"]["stop_reason"] == "approval_expired"
+    assert expired["result"]["total_tokens"] == 15 and len(session.provider.calls) == 2

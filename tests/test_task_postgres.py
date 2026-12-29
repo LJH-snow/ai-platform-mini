@@ -154,6 +154,7 @@ def test_shutdown_restart_and_approval_never_reissue_a_claim(
                 assert result["run_id"] == paused["result"]["run_id"]
                 assert done["progress"]["current"] == 2
                 history = http.get(f"/api/v1/runs/{result['run_id']}")
+                assert done["finished_at"] == history.json()["completed_at"]
                 assert (
                     history.json()["status"] == "completed"
                     and "sum([" not in history.text

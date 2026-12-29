@@ -10,7 +10,7 @@ from app.agents.models import StopReason
 from app.api.redaction import sanitize_public_answer, sanitize_public_text
 from app.approvals.checkpoint import AgentCheckpoint
 from app.approvals.code_policy import can_review_code
-from app.approvals.repository import ApprovalRecord, ApprovalRepository
+from app.approvals.repository import ApprovalOutcome, ApprovalRecord, ApprovalRepository
 from app.audit.service import AuditActor, AuditService
 from app.auth.deferred import resolve_requester
 from app.auth.models import APIKey
@@ -216,6 +216,26 @@ class ApprovalService:
             limit=limit,
         )
 
+    async def task_outcomes(
+        self, workspace_id: str, requester_id: str, approval_ids: set[str]
+    ) -> dict[str, ApprovalOutcome]:
+        rows = await self._repository.task_outcomes(
+            workspace_id, requester_id, approval_ids
+        )
+        now = _now()
+        due = {
+            key
+            for key, item in rows.items()
+            if item.status == "pending" and item.expires_at <= now
+        }
+        if due:
+            for key in due:
+                await self._expire(workspace_id, key)
+            rows.update(
+                await self._repository.task_outcomes(workspace_id, requester_id, due)
+            )
+        return rows
+
     async def get(self, reviewer: Reviewer, approval_id: str) -> ApprovalRecord:
         item = await self._repository.get(reviewer.workspace_id, approval_id)
         if item is None or (
@@ -321,6 +341,9 @@ class ApprovalService:
                 "stop_reason": response.stop_reason.value,
                 "answer": answer,
                 "answer_truncated": truncated,
+                "completed_at": response.completed_at.isoformat()
+                if response.completed_at
+                else None,
                 "approval_id": response.approval_id,
                 "total_tokens": response.usage.total_tokens,
                 # Internal counters let a paused task catch up after a restart.
