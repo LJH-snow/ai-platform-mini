@@ -7,7 +7,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.agents.models import StopReason
+from app.agents.models import MAX_CORRECTIONS, StopReason
 from app.auth.models import APIKey
 from app.exceptions.base import AuthorizationError
 
@@ -46,15 +46,18 @@ class TaskError(StrEnum):
     EXECUTION_FAILED = "execution_failed"
 
 
+type TaskStage = Literal[
+    "pending", "decision", "tool", "correction", "answer", "evaluation"
+]
+
+
 class TaskProgress(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    stage: Literal[
-        "pending", "decision", "tool", "correction", "answer", "evaluation", "saving"
-    ] = "pending"
+    stage: TaskStage = "pending"
     current: int = Field(default=0, ge=0)
     total: int | None = Field(default=None, ge=1)
-    corrections: int = Field(default=0, ge=0, le=3)
+    corrections: int = Field(default=0, ge=0, le=MAX_CORRECTIONS)
 
 
 class TaskResult(BaseModel):
