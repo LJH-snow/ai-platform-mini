@@ -31,6 +31,7 @@ from app.db.models import (
     WorkspaceQuotaTable,
 )
 from app.db.prompt_models import PromptTemplateTable
+from app.db.task_models import BackgroundTaskTable
 from app.db.user_models import (
     UserTable,
     WorkspaceMemberTable,
@@ -61,6 +62,7 @@ _CORE_TABLES = [
     SubscriptionTable,
     AgentRunRecordTable,
     ApprovalTable,
+    BackgroundTaskTable,
     MultiAgentRunRecordTable,
     MultiAgentRunEventTable,
     MultiAgentConfigTable,
