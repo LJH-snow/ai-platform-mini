@@ -19,7 +19,12 @@ from app.auth.models import APIKey
 from app.core.context import RequestContext
 from app.db.models import AgentRunRecordTable
 from app.schemas.admin import AgentRunRecordResponse, AgentRunRecordSummary
-from app.schemas.agent import AgentEventSummary, AgentRunRequest, AgentRunResponse
+from app.schemas.agent import (
+    MAX_AGENT_MAX_STEPS,
+    AgentEventSummary,
+    AgentRunRequest,
+    AgentRunResponse,
+)
 
 
 class AgentRunRecordService:
@@ -359,10 +364,13 @@ def _project_event(event: dict[str, object]) -> dict[str, object]:
         correction, dict
     ):
         attempt, limit = correction.get("attempt"), correction.get("limit")
+        step_index = event.get("step_index")
         reason = correction.get("reason")
         if (
             type(attempt) is int
             and type(limit) is int
+            and type(step_index) is int
+            and attempt < step_index <= MAX_AGENT_MAX_STEPS
             and 1 <= attempt <= limit <= MAX_CORRECTIONS
             and isinstance(reason, str)
             and reason in CorrectionReason

@@ -1058,12 +1058,15 @@ async def test_stream_failure_or_empty_stream_has_unknown_usage_and_one_terminal
     assert len(collector.responses) == 1
     recorded = collector.responses[0]
     assert isinstance(recorded, ChatResponse)
+    # Keep both known decision counts in the ledger. The incomplete stream
+    # prevents reporting a final total to clients.
     assert recorded.prompt_tokens == 4
-    assert recorded.completion_tokens is None
+    assert recorded.completion_tokens == 2
     terminal_events = [
         event for event in observer.events if event.kind is AgentEventKind.RUN_STOPPED
     ]
     assert len(terminal_events) == 1
+    assert terminal_events[0].cumulative_token_usage is None
 
 
 class _ToolThenAnswerChatService:

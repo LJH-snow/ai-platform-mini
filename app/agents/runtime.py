@@ -326,6 +326,7 @@ class AgentRuntime:
                         error=AGENT_QUOTA_FAILURE,
                     )
                 except Exception as exc:
+                    state.usage_complete = False
                     return self._finish(
                         recorder=recorder,
                         state=state,
@@ -381,6 +382,11 @@ class AgentRuntime:
                 )
                 if token_budget is not None and (
                     state.token_usage > token_budget
+                    or (
+                        correction is not None
+                        and decision.tool_calls
+                        and state.token_usage >= token_budget
+                    )
                     or (
                         correctable_decision
                         and (

@@ -172,6 +172,24 @@ class AgentStreamingRuntimeFactory(Protocol):
     ) -> AgentRuntime: ...
 
 
+@dataclass
+class _TokenTally:
+    """Keep reported charges even if one provider call omits its counts."""
+
+    reported: int | None = None
+    complete: bool = True
+
+    def add(self, count: int | None) -> None:
+        if count is None:
+            self.complete = False
+        else:
+            self.reported = (self.reported or 0) + count
+
+    @property
+    def total(self) -> int | None:
+        return (self.reported or 0) if self.complete else None
+
+
 class _ChatServiceAgentModel:
     """Adapt ChatService's text response to the current Runtime protocol."""
 
@@ -192,13 +210,24 @@ class _ChatServiceAgentModel:
         self._memory_items = tuple(memory_items)
         self._evaluation = evaluation
         self.has_unanswered_decision = False
-        self.prompt_tokens: int | None = 0
-        self.completion_tokens: int | None = 0
+        self.prompt_usage = _TokenTally()
+        self.completion_usage = _TokenTally()
         self.actual_model = request.model or chat_service.default_model
         self._model_call_count = 0
-        self._usage_complete = True
         self._answer_stream_usage_recorded = False
         self._prompt_reservation_guard: Callable[[int], Awaitable[None]] | None = None
+
+    @property
+    def prompt_tokens(self) -> int | None:
+        return self.prompt_usage.total
+
+    @property
+    def completion_tokens(self) -> int | None:
+        return self.completion_usage.total
+
+    @property
+    def _usage_complete(self) -> bool:
+        return self.prompt_usage.complete and self.completion_usage.complete
 
     def set_prompt_reservation_guard(
         self, guard: Callable[[int], Awaitable[None]] | None
@@ -239,18 +268,8 @@ class _ChatServiceAgentModel:
         self.has_unanswered_decision = False
         self._model_call_count += 1
         self.actual_model = response.model
-        self._usage_complete = self._usage_complete and (
-            response.prompt_tokens is not None
-            and response.completion_tokens is not None
-        )
-        if response.prompt_tokens is None:
-            self.prompt_tokens = None
-        elif self.prompt_tokens is not None:
-            self.prompt_tokens += response.prompt_tokens
-        if response.completion_tokens is None:
-            self.completion_tokens = None
-        elif self.completion_tokens is not None:
-            self.completion_tokens += response.completion_tokens
+        self.prompt_usage.add(response.prompt_tokens)
+        self.completion_usage.add(response.completion_tokens)
         token_usage = None
         if (
             response.prompt_tokens is not None
@@ -315,29 +334,16 @@ class _ChatServiceAgentModel:
                 )
             )
 
-    async def _record_chunk_usage(self, chunk: ProviderChatResult) -> None:
+    def _record_chunk_usage(self, chunk: ProviderChatResult) -> None:
         if not chunk.done or self._answer_stream_usage_recorded:
             return
         self._answer_stream_usage_recorded = True
-        prompt_tokens = chunk.prompt_tokens
-        completion_tokens = chunk.completion_tokens
-        if prompt_tokens is None or completion_tokens is None:
-            self._usage_complete = False
-        if prompt_tokens is None:
-            self.prompt_tokens = None
-        elif self.prompt_tokens is not None:
-            self.prompt_tokens += prompt_tokens
-        if completion_tokens is None:
-            self.completion_tokens = None
-        elif self.completion_tokens is not None:
-            self.completion_tokens += completion_tokens
+        self.prompt_usage.add(chunk.prompt_tokens)
+        self.completion_usage.add(chunk.completion_tokens)
 
     def _mark_answer_stream_usage_incomplete(self) -> None:
-        """Discard completion totals when the final answer stream is incomplete."""
-        self._usage_complete = False
-        self.completion_tokens = None
-        if self.prompt_tokens == 0:
-            self.prompt_tokens = None
+        """An interrupted stream has unknown totals, even after valid decisions."""
+        self.prompt_usage.complete = self.completion_usage.complete = False
 
     async def stream_answer(self, state: AgentState) -> AsyncIterator[AgentAnswerChunk]:
         """Stream a fresh final answer; never forwards the JSON decision response."""
@@ -360,7 +366,7 @@ class _ChatServiceAgentModel:
         saw_terminal = False
         try:
             async for chunk in self._chat_service.chat_stream(request):
-                await self._record_chunk_usage(chunk)
+                self._record_chunk_usage(chunk)
                 if chunk.model:
                     self.actual_model = chunk.model
                 saw_terminal = saw_terminal or chunk.done
@@ -432,11 +438,9 @@ class _ChatServiceAgentModel:
 
     def _remaining_max_tokens(self) -> int:
         """Limit each provider call to the unconsumed run token budget."""
-        observed = 0
-        if self.prompt_tokens is not None:
-            observed += self.prompt_tokens
-        if self.completion_tokens is not None:
-            observed += self.completion_tokens
+        observed = (self.prompt_usage.reported or 0) + (
+            self.completion_usage.reported or 0
+        )
         return max(self._request.token_budget - observed, 1)
 
     @staticmethod
@@ -1173,8 +1177,8 @@ class AgentService:
             message=ChatMessage(role="assistant", content=content),
             done=True,
             done_reason=stop_reason,
-            prompt_tokens=model.prompt_tokens,
-            completion_tokens=model.completion_tokens,
+            prompt_tokens=model.prompt_usage.reported,
+            completion_tokens=model.completion_usage.reported,
         )
         await self._usage_collector.record_chat(
             context=context,

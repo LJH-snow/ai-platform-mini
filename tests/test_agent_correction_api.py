@@ -1,7 +1,7 @@
 """Agent self-correction across the public run, replay and approval contracts."""
 
 import json
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Iterator
 from dataclasses import dataclass
 from typing import Any
 
@@ -297,19 +297,21 @@ def test_repeated_tool_request_is_planned_but_never_counted_twice(
     assert result["usage"]["total_tokens"] == 30
 
 
-@pytest.mark.parametrize("reason", ["repeated_tool_call", "token_budget_exceeded"])
+@pytest.mark.parametrize(
+    ("budget", "reason"),
+    [
+        (29, "token_budget_exceeded"),
+        (30, "token_budget_exceeded"),
+        (31, "repeated_tool_call"),
+    ],
+)
 def test_a_blocked_correction_closes_the_step_without_a_phantom_invocation(
-    console: Console, reason: str
+    console: Console, budget: int, reason: str
 ) -> None:
-    repeated = reason == "repeated_tool_call"
-    body = {
-        "message": "test",
-        "max_corrections": 1,
-        "token_budget": 60 if repeated else 20,
-    }
+    body = {"message": "test", "max_corrections": 1, "token_budget": budget}
     call = _tool("calculator", {"expression": "2/0"})
     for path in (RUN, RUN + "/stream"):
-        console.provider.replies = [call if repeated else INVALID, call]
+        console.provider.replies = [call, call]
         response = console.http.post(path, json=body)
         assert response.status_code == 200
         if path == RUN:
@@ -341,6 +343,76 @@ def test_unknown_usage_after_invalid_decision_stops_the_attempt(
     assert result["stop_reason"] == "token_budget_exceeded"
     assert result["usage"]["total_tokens"] is None
     assert len(console.provider.transcripts) == 1
+
+
+@pytest.mark.parametrize("missing", ["eval_count", "prompt_eval_count"])
+def test_incomplete_second_decision_preserves_previous_known_charges(
+    console: Console, monkeypatch: pytest.MonkeyPatch, missing: str
+) -> None:
+    original = console.provider.chat
+
+    async def partial(payload: dict[str, Any]) -> dict[str, Any]:
+        reply = await original(payload)
+        if len(console.provider.transcripts) == 2:
+            reply.pop(missing)
+        return reply
+
+    monkeypatch.setattr(console.provider, "chat", partial)
+    console.provider.replies = [INVALID, INVALID, FINAL]
+    body = console.http.post(RUN, json={"message": "test", "max_corrections": 2}).json()
+    assert body["stop_reason"] == "token_budget_exceeded"
+    assert body["usage"]["total_tokens"] is None and body["usage"]["estimated"]
+    assert len(console.provider.transcripts) == 2
+    ledger = console.http.get("/api/v1/usage").json()
+    assert ledger["total_tokens"] == (25 if missing == "eval_count" else 20)
+    assert ledger["total_requests"] == 1
+
+
+def test_partial_answer_stream_cannot_erase_decision_charges(
+    console: Console, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original = console.provider.chat_stream
+
+    async def partial(payload: dict[str, Any]) -> AsyncIterator[dict[str, Any]]:
+        async for chunk in original(payload):
+            if chunk["done"]:
+                chunk.pop("eval_count")
+            yield chunk
+
+    monkeypatch.setattr(console.provider, "chat_stream", partial)
+    console.provider.replies = [INVALID, FINAL]
+    response = console.http.post(
+        RUN + "/stream", json={"message": "test", "max_corrections": 1}
+    )
+    terminal = _frames(response.text)[-1]
+    assert terminal["event"] == "run_completed"
+    assert terminal.get("cumulative_token_usage") is None
+    # Two complete decisions and only the prompt count of the answer stream.
+    assert console.http.get("/api/v1/usage").json()["total_tokens"] == 40
+
+
+def test_provider_error_in_correction_does_not_publish_a_partial_total(
+    console: Console, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.exceptions.base import ProviderError
+
+    original = console.provider.chat
+
+    async def fail(payload: dict[str, Any]) -> dict[str, Any]:
+        if console.provider.transcripts:
+            raise ProviderError("PRIVATE_PROVIDER_ERROR")
+        return await original(payload)
+
+    monkeypatch.setattr(console.provider, "chat", fail)
+    console.provider.replies = [INVALID]
+    response = console.http.post(
+        RUN + "/stream", json={"message": "test", "max_corrections": 1}
+    )
+    terminal = _frames(response.text)[-1]
+    assert terminal["event"] == "run_failed"
+    assert terminal.get("cumulative_token_usage") is None
+    assert "PRIVATE_PROVIDER_ERROR" not in response.text
+    assert console.http.get("/api/v1/usage").json()["total_tokens"] == 15
 
 
 def test_quota_guard_runs_before_submitting_correction(
@@ -430,6 +502,9 @@ def test_replay_never_projects_private_or_spoofed_correction_metadata() -> None:
                 {**event, "correction": {**good, "reason": "PRIVATE_DATA"}},
                 {**event, "correction": {**good, "attempt": True}},
                 {**event, "correction": {**good, "attempt": 3}},
+                {**event, "correction": {**good, "attempt": 2}},
+                {**event, "step_index": True, "correction": good},
+                {**event, "step_index": 21, "correction": good},
                 {"kind": "answer", "correction": good},
             ]
         },
