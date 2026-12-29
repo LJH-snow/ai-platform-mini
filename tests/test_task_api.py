@@ -200,6 +200,16 @@ def test_background_correction_reuses_runtime_and_charges_exactly_once(
     )
     public = session.http.get(TASKS, headers=session.headers)
     assert len(public.json()) == 1
+    assert (
+        session.http.get(
+            TASKS + "?kind=prompt_comparison", headers=session.headers
+        ).json()
+        == []
+    )
+    assert (
+        session.http.get(TASKS + "?kind=other", headers=session.headers).status_code
+        == 422
+    )
     for forbidden in [
         "42。",
         "演示自动纠错",
@@ -291,6 +301,30 @@ def test_member_and_workspace_isolation_and_revocation_before_claim(
         session.wait(queued["id"], "failed", member)["error_code"] == "access_revoked"
     )
     assert len(session.provider.calls) == 1
+
+
+def test_revoked_fixed_key_cannot_start_queued_work(session: Session) -> None:
+    keys = "/api/v1/auth/keys"
+    created = session.http.post(
+        keys, headers=session.headers, json={"name": "worker"}
+    ).json()
+    fixed = {"Authorization": f"Bearer {created['raw_key']}"}
+    first = session.submit("BLOCK_PRIVATE")
+    assert session.provider.blocked.wait(3)
+    queued = session.submit("DO_NOT_EXECUTE", headers=fixed)
+    assert (
+        session.http.get(f"{TASKS}/{queued['id']}", headers=session.headers).status_code
+        == 404
+    )
+    assert session.http.get(f"{TASKS}/{first['id']}", headers=fixed).status_code == 404
+    assert session.http.delete(
+        f"{keys}/{created['key_hash_prefix']}", headers=session.headers
+    ).is_success
+    session.provider.release.set()
+    session.wait(first["id"], "completed")
+    session.wait(session.submit("after revoke")["id"], "completed")
+    assert all("DO_NOT_EXECUTE" not in message for message in session.provider.calls)
+    assert session.http.get(TASKS, headers=fixed).status_code == 401
 
 
 @pytest.mark.parametrize("approve", [True, False])

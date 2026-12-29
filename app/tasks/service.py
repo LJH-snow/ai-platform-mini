@@ -111,9 +111,11 @@ class TaskCenter:
         task = await self._store.get(TaskScope.from_key(key), task_id)
         return await self._refresh(task) if task else None
 
-    async def list_tasks(self, key: APIKey, limit: int, offset: int) -> list[Task]:
+    async def list_tasks(
+        self, key: APIKey, limit: int, offset: int, kind: TaskKind | None = None
+    ) -> list[Task]:
         items = await self._store.list_tasks(
-            TaskScope.from_key(key), limit=limit, offset=offset
+            TaskScope.from_key(key), limit=limit, offset=offset, kind=kind
         )
         return [await self._refresh(item) for item in items]
 

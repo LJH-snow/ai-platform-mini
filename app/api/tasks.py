@@ -30,7 +30,7 @@ from app.schemas.agent import AgentRunRequest, AgentRunResponse
 from app.schemas.tasks import TaskDetail, TaskRequest, TaskSummary
 from app.services.agent_service import AgentRunOutcome
 from app.tasks.execution import TaskRunner
-from app.tasks.models import Task
+from app.tasks.models import Task, TaskKind
 from app.tasks.postgres import PostgresTaskRepository
 from app.tasks.repository import InMemoryTaskRepository, QueueFull, TaskRepository
 from app.tasks.service import TaskCenter, WorkersUnavailable
@@ -159,10 +159,11 @@ async def list_tasks(
     center: Center,
     limit: Annotated[int, Query(ge=1, le=100)] = 30,
     offset: Annotated[int, Query(ge=0, le=1000000)] = 0,
+    kind: TaskKind | None = None,
 ) -> list[TaskSummary]:
     return [
         TaskSummary.model_validate(item)
-        for item in await center.list_tasks(key, limit, offset)
+        for item in await center.list_tasks(key, limit, offset, kind)
     ]
 
 

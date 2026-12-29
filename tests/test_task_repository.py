@@ -3,6 +3,7 @@
 import asyncio
 import os
 from collections.abc import AsyncIterator, Iterator
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
@@ -108,6 +109,25 @@ async def test_owner_bound_fifo_claim_and_private_payload(repo: TaskRepository) 
     next_job = await repo.claim(NOW + timedelta(minutes=1))
     assert next_job is not None and next_job.id == second.id
     assert await repo.claim(NOW + timedelta(minutes=1)) is None
+
+
+async def test_type_filter_precedes_pagination_and_never_widens_scope(
+    repo: TaskRepository,
+) -> None:
+    first, second = task(number=1), task(number=4)
+    for job in (
+        first,
+        second,
+        replace(task(number=5), kind=TaskKind.PROMPT_COMPARISON),
+        task(OTHER_USER, number=6),
+    ):
+        await repo.enqueue(job, capacity=6)
+    page = await repo.list_tasks(OWNER, kind=TaskKind.AGENT_RUN, offset=1, limit=1)
+    assert [entry.id for entry in page] == [first.id]
+    assert (
+        len(await repo.list_tasks(OWNER, kind=TaskKind.PROMPT_COMPARISON, limit=10))
+        == 1
+    )
 
 
 async def test_concurrent_idempotency_capacity_and_workspace_isolation(

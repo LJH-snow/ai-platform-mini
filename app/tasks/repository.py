@@ -14,6 +14,7 @@ from app.tasks.models import (
     TERMINAL,
     Task,
     TaskError,
+    TaskKind,
     TaskProgress,
     TaskResult,
     TaskScope,
@@ -76,7 +77,12 @@ class TaskRepository(ABC):
 
     @abstractmethod
     async def list_tasks(
-        self, scope: TaskScope, *, limit: int, offset: int = 0
+        self,
+        scope: TaskScope,
+        *,
+        limit: int,
+        offset: int = 0,
+        kind: TaskKind | None = None,
     ) -> list[Task]: ...
 
     @abstractmethod
@@ -232,11 +238,20 @@ class InMemoryTaskRepository(TaskRepository):
             return item.without_input() if item and item.scope == scope else None
 
     async def list_tasks(
-        self, scope: TaskScope, *, limit: int, offset: int = 0
+        self,
+        scope: TaskScope,
+        *,
+        limit: int,
+        offset: int = 0,
+        kind: TaskKind | None = None,
     ) -> list[Task]:
         async with self._lock:
             records = sorted(
-                (item for item in self._items.values() if item.scope == scope),
+                (
+                    item
+                    for item in self._items.values()
+                    if item.scope == scope and (kind is None or item.kind == kind)
+                ),
                 key=lambda item: (item.created_at, item.id),
                 reverse=True,
             )

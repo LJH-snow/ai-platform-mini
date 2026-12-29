@@ -136,7 +136,12 @@ class PostgresTaskRepository(TaskRepository):
             return _read(row) if row is not None else None
 
     async def list_tasks(
-        self, scope: TaskScope, *, limit: int, offset: int = 0
+        self,
+        scope: TaskScope,
+        *,
+        limit: int,
+        offset: int = 0,
+        kind: TaskKind | None = None,
     ) -> list[Task]:
         statement = (
             select(Row)
@@ -145,6 +150,8 @@ class PostgresTaskRepository(TaskRepository):
             .offset(offset)
             .limit(limit)
         )
+        if kind is not None:
+            statement = statement.where(Row.kind == kind.value)
         async with self._sessions() as db:
             return [_read(row) for row in await db.scalars(statement)]
 
