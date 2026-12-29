@@ -1,5 +1,6 @@
 import { isAgentRunApiStatus, isApprovalId } from './api-types.ts'
 import { adaptAgentRunResponse } from './adapter.ts'
+import { MAX_AGENT_CORRECTIONS, readCorrection } from './correction.ts'
 import { AgentStreamFormatError, readAgentSse, type AgentStreamEvent } from './stream.ts'
 import type {
   AgentRagApiErrorCode,
@@ -103,6 +104,14 @@ const assertAgentRunParameters = (input: AgentRunInput): void => {
     )
   }
   if (
+    input.maxCorrections !== undefined &&
+    (!Number.isInteger(input.maxCorrections) ||
+      input.maxCorrections < 0 ||
+      input.maxCorrections > MAX_AGENT_CORRECTIONS)
+  ) {
+    throw new RangeError(`max_corrections 必须是 0 到 ${MAX_AGENT_CORRECTIONS} 之间的整数。`)
+  }
+  if (
     input.timeoutSeconds !== undefined &&
     (typeof input.timeoutSeconds !== 'number' ||
       !Number.isFinite(input.timeoutSeconds) ||
@@ -123,6 +132,7 @@ const agentRequestBody = (input: AgentRunInput): AgentRunApiRequest => {
     ...(input.threadId ? { thread_id: input.threadId } : {}),
     token_budget: input.tokenBudget ?? DEFAULT_AGENT_TOKEN_BUDGET,
     max_steps: input.maxSteps ?? DEFAULT_AGENT_MAX_STEPS,
+    ...(input.maxCorrections ? { max_corrections: input.maxCorrections } : {}),
     timeout_seconds: input.timeoutSeconds ?? DEFAULT_AGENT_TIMEOUT_SECONDS,
     ...(input.preset ? { preset: input.preset } : {}),
   }
@@ -188,6 +198,7 @@ const ragErrorCodes = new Set<AgentRagApiErrorCode>([
   'failed',
 ])
 const toolErrorCodes = new Set<AgentToolApiErrorCode>([
+  'invalid_calculation',
   'invalid_tool_arguments',
   'tool_permission_denied',
   'tool_timeout',
@@ -281,6 +292,7 @@ const isApiEvent = (value: unknown): boolean => {
   const stepIndex = event.step_index
   return (
     typeof event.kind === 'string' &&
+    (event.kind !== 'correction_started' || readCorrection(event.correction, stepIndex) !== null) &&
     (stepIndex === null ||
       (typeof stepIndex === 'number' && Number.isInteger(stepIndex) && stepIndex >= 1)) &&
     (event.status === null || isAgentRunApiStatus(event.status)) &&

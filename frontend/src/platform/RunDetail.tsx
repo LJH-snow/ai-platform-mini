@@ -1,7 +1,10 @@
 import { useEffect, useState, type JSX } from 'react'
 
 import { isApprovalId } from '../agent/api-types.ts'
+import { readCorrection, correctionStopMessage, type AgentCorrection } from '../agent/correction.ts'
+import { CorrectionNotice } from '../agent/CorrectionNotice.tsx'
 import { ConfigApiError, type ConfigClient, type RunRecordDetail } from './config-client.ts'
+import './RunDetail.css'
 
 type RunDetailProps = {
   client: ConfigClient
@@ -83,6 +86,28 @@ const asStepList = (value: unknown): Step[] => {
   })
 }
 
+function replayCorrections(value: unknown): Map<number, AgentCorrection> {
+  const result = new Map<number, AgentCorrection>()
+  if (!Array.isArray(value)) return result
+  for (const entry of value as unknown[]) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const event = entry as Record<string, unknown>
+    const index = event.step_index
+    if (event.kind !== 'correction_started' || typeof index !== 'number' || result.has(index))
+      continue
+    const correction = readCorrection(event.correction, index)
+    if (correction) result.set(index, correction)
+  }
+  return result
+}
+
+const decisionLabel = (kind: string): string => {
+  if (kind === 'tool_call') return '工具调用'
+  if (kind === 'final_answer') return '生成回答'
+  if (kind === 'invalid') return '无效决策'
+  return '其他步骤'
+}
+
 const statusLabel = (status: string): string => {
   const labels: Record<string, string> = {
     completed: '已完成',
@@ -125,11 +150,13 @@ export function RunDetail({ client, runId, onBack, onOpenApproval }: RunDetailPr
 
   const approvalId = run?.status === 'waiting_approval' ? run.response.approval_id : null
   const steps = run === null ? [] : asStepList(run.response.steps)
+  const corrections = replayCorrections(run?.response.events)
+  const stopMessage = correctionStopMessage(run?.stop_reason ?? null)
   const answer =
     run !== null && typeof run.response.answer === 'string' ? (run.response.answer as string) : null
 
   return (
-    <section className="platformPage">
+    <section className="platformPage runReplay">
       <div className="pageHeader">
         <h2>Agent Run 回放</h2>
         <button type="button" onClick={onBack}>
@@ -169,6 +196,7 @@ export function RunDetail({ client, runId, onBack, onOpenApproval }: RunDetailPr
             </div>
           </dl>
 
+          {stopMessage && <p className="runStopNotice">{stopMessage}</p>}
           {onOpenApproval && isApprovalId(approvalId) && (
             <button type="button" onClick={() => onOpenApproval(approvalId, runId)}>
               查看审批
@@ -176,20 +204,28 @@ export function RunDetail({ client, runId, onBack, onOpenApproval }: RunDetailPr
           )}
           <h3>步骤时间线</h3>
           {steps.length === 0 && <p>该 Run 没有可展示的步骤。</p>}
-          <ol className="runTimeline">
+          <ol className="runTimeline" aria-label="步骤时间线">
             {steps.map((step) => (
               <li key={step.index} className="timelineStep">
                 <div className="stepHeader">
                   <strong>Step {step.index}</strong>
-                  <span>{step.decision_kind}</span>
-                  {step.summary !== null && <span>{step.summary}</span>}
+                  <span>{decisionLabel(step.decision_kind)}</span>
+                  {step.duration_ms !== null && <small>{Math.round(step.duration_ms)} ms</small>}
                 </div>
+                <CorrectionNotice correction={corrections.get(step.index)} />
+                {step.decision_kind === 'tool_call' &&
+                  !step.tool_calls?.length &&
+                  step.tool_names.length > 0 && (
+                    <p>计划调用 {step.tool_names.join('、')}，尚未执行。</p>
+                  )}
                 {step.tool_calls !== null && step.tool_calls.length > 0 && (
                   <ul className="toolCallList">
                     {step.tool_calls.map((tool) => (
                       <li key={tool.call_id}>
                         <strong>{tool.name}</strong>
-                        {tool.succeeded === false && <span>（失败）</span>}
+                        {tool.succeeded === false && <span className="toolError">失败</span>}
+                        {tool.succeeded === true && <span className="toolSuccess">成功</span>}
+                        {tool.succeeded === null && <span>未确认执行</span>}
                         {tool.input_summary !== null && <p>输入：{tool.input_summary}</p>}
                         {tool.output_summary !== null && <p>输出：{tool.output_summary}</p>}
                         {tool.rag !== null && (
@@ -215,6 +251,18 @@ export function RunDetail({ client, runId, onBack, onOpenApproval }: RunDetailPr
                 )}
               </li>
             ))}
+            {/* A cancelled decision may have emitted its start event but no decision. */}
+            {Array.from(corrections, ([index, correction]) =>
+              steps.some((step) => step.index === index) ? null : (
+                <li key={index} className="timelineStep">
+                  <div className="stepHeader">
+                    <strong>Step {index}</strong>
+                    <span>未收到新决策</span>
+                  </div>
+                  <CorrectionNotice correction={correction} />
+                </li>
+              ),
+            )}
           </ol>
 
           {answer !== null && (

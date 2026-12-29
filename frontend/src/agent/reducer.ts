@@ -1,5 +1,6 @@
 import type { AgentRag, AgentRun, AgentRunStatus, AgentToolCall, AgentTraceStep } from './types.ts'
-import { localizeStepSummary } from './adapter.ts'
+import { localizeStepSummary, normalizeStopReason } from './adapter.ts'
+import { correctionReasons } from './correction.ts'
 import { isKnownTool } from './tool-name.ts'
 import type { AgentStreamEvent } from './stream.ts'
 import {
@@ -218,6 +219,12 @@ export function reduceAgentStream(
         status: 'running',
         startedAt: safeTimestamp(event.occurred_at) ?? step.startedAt,
       }
+    if (event.event === 'correction_started' && event.correction) {
+      step = {
+        ...step,
+        summary: `${correctionReasons[event.correction.reason]}，正在重新规划。`,
+      }
+    }
     if (event.event === 'step_planned')
       step = {
         ...step,
@@ -236,9 +243,11 @@ export function reduceAgentStream(
       }
     if (event.event === 'step_completed') {
       const completedAt = safeTimestamp(event.occurred_at)
+      const failed =
+        step.decisionKind === 'invalid' || step.toolCalls.some((call) => call.status === 'failed')
       step = {
         ...step,
-        status: event.status ? status(event.status) : 'completed',
+        status: event.status ? status(event.status) : failed ? 'failed' : 'completed',
         completedAt,
         durationMs: durationMs(step.startedAt, completedAt),
       }
@@ -294,10 +303,14 @@ export function reduceAgentStream(
                   ? 'completed'
                   : 'stopped'),
       ),
-      stopReason: event.stop_reason ?? null,
+      stopReason: normalizeStopReason(event.stop_reason ?? null),
     }
+    // An interrupted decision can leave only a partial, previously reported total.
+    if (event.cumulative_token_usage == null && run.usage.totalTokens !== null) {
+      run = { ...run, usage: { ...emptyUsage, estimated: true } }
+    }
+    const last = run.steps.at(-1)
     if (run.status === 'waiting_approval') {
-      const last = run.steps.at(-1)
       if (last)
         run = upsertStep(run, {
           ...last,
@@ -306,6 +319,13 @@ export function reduceAgentStream(
           durationMs: null,
         })
       run = { ...run, approvalId: event.approval_id, completedAt: null, durationMs: null }
+    } else if (last?.status === 'running') {
+      run = upsertStep(run, {
+        ...last,
+        status: run.status,
+        completedAt,
+        durationMs: durationMs(last.startedAt, completedAt),
+      })
     }
     if (
       event.event === 'run_completed' &&
@@ -320,6 +340,9 @@ export function reduceAgentStream(
   const traceEvent = {
     id: `${event.run_id}:${event.sequence}`,
     kind: event.event,
+    ...(event.event === 'correction_started' && event.correction
+      ? { correction: event.correction }
+      : {}),
     stepIndex: stepIndex ?? null,
     status: event.status ? status(event.status) : null,
     stopReason: event.stop_reason ?? null,

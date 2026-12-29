@@ -367,6 +367,43 @@ describe('RunList', () => {
 })
 
 describe('RunDetail', () => {
+  it('only shows valid correction metadata and explains a controlled stop in replay', async () => {
+    const event = {
+      kind: 'correction_started',
+      step_index: 2,
+      correction: { reason: 'invalid_decision', attempt: 1, limit: 1, feedback: 'PRIVATE' },
+    }
+    const getRun = vi.fn(async () => ({
+      run_id: 'r',
+      model: 'mock',
+      status: 'stopped',
+      stop_reason: 'correction_limit_reached',
+      started_at: null,
+      completed_at: null,
+      duration_ms: 12,
+      total_tokens: 30,
+      tool_count: 0,
+      rag_reference_count: 0,
+      response: {
+        steps: [
+          { index: 1, decision_kind: 'invalid' },
+          { index: 2, decision_kind: 'invalid' },
+        ],
+        events: [
+          { ...event, step_index: 1 },
+          event,
+          { ...event, kind: 'tool_failed' },
+          { ...event, correction: { ...event.correction, reason: 'PRIVATE' } },
+        ],
+      },
+    }))
+    render(<RunDetail client={createConfigClient({ getRun })} runId="r" onBack={vi.fn()} />)
+    expect(await screen.findByText('自动纠错 1/1')).toBeVisible()
+    expect(screen.getByText('模型决策格式无效')).toBeVisible()
+    expect(screen.getByText(/已达到自动纠错上限/)).toBeVisible()
+    expect(screen.queryByText(/PRIVATE/)).not.toBeInTheDocument()
+  })
+
   it('renders the timeline, tool calls, and final answer from a stored run', async () => {
     const getRun = vi.fn(async () => ({
       run_id: 'run-1',

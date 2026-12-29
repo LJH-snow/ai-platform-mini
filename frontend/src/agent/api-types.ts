@@ -1,4 +1,5 @@
 import type { ChatApiMessage } from '../chat/types.ts'
+import type { AgentCorrection } from './correction.ts'
 
 const apiStatuses = [
   'completed',
@@ -20,6 +21,7 @@ export type AgentRunApiRequest = {
   timeout_seconds: number
   token_budget: number
   max_steps: number
+  max_corrections?: number
   thread_id?: string | null
   preset?: 'rag'
 }
@@ -48,6 +50,7 @@ export type AgentRagApiErrorCode =
   | 'failed'
 
 export type AgentToolApiErrorCode =
+  | 'invalid_calculation'
   | 'invalid_tool_arguments'
   | 'tool_permission_denied'
   | 'tool_timeout'
@@ -104,6 +107,7 @@ export type AgentStepApiSummary = {
 
 export type AgentEventApiSummary = {
   kind: string
+  correction?: AgentCorrection
   occurred_at?: string | null
   step_index: number | null
   status: AgentRunApiStatus | null

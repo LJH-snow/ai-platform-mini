@@ -1,8 +1,10 @@
 import { isApprovalId, type AgentRagApiSummary } from './api-types.ts'
+import { readCorrection, type AgentCorrection } from './correction.ts'
 
 export const AGENT_STREAM_EVENTS = [
   'run_started',
   'step_started',
+  'correction_started',
   'step_planned',
   'step_completed',
   'tool_started',
@@ -28,6 +30,7 @@ const isAgentStreamEventName = (value: string): value is AgentStreamEventName =>
 
 export type AgentStreamEvent = {
   event: AgentStreamEventName
+  correction?: AgentCorrection
   approval_id?: string | null
   run_id: string
   thread_id?: string | null
@@ -200,8 +203,12 @@ export function parseAgentStreamEvent(eventName: string, data: string): AgentStr
   ) {
     throw new AgentStreamFormatError()
   }
+  const correction =
+    eventName === 'correction_started' ? readCorrection(record.correction, record.step_index) : null
+  if (eventName === 'correction_started' && !correction) throw new AgentStreamFormatError()
   return {
     event: eventName,
+    ...(correction ? { correction } : {}),
     ...(isApprovalId(record.approval_id) ? { approval_id: record.approval_id } : {}),
     run_id: record.run_id,
     sequence: record.sequence,

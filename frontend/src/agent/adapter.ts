@@ -23,6 +23,7 @@ import type {
   AgentTraceStep,
 } from './types.ts'
 import { isKnownTool, localizeToolName } from './tool-name.ts'
+import { readCorrection } from './correction.ts'
 
 const SAFE_STOP_REASONS = new Set([
   'direct_answer',
@@ -31,6 +32,9 @@ const SAFE_STOP_REASONS = new Set([
   'external_cancelled',
   'model_error',
   'invalid_decision',
+  'correction_limit_reached',
+  'repeated_tool_call',
+  'tool_failed',
   'token_budget_exceeded',
   'quota_exceeded',
   'approval_required',
@@ -61,6 +65,7 @@ const RAG_ERROR_CODES = new Set<AgentRagApiErrorCode>([
   'failed',
 ])
 const TOOL_ERROR_CODES = new Set<AgentToolApiErrorCode>([
+  'invalid_calculation',
   'invalid_tool_arguments',
   'tool_permission_denied',
   'tool_timeout',
@@ -237,10 +242,13 @@ export function normalizeStopReason(value: string | null): string | null {
 const adaptEvent = (event: AgentEventApiSummary): AgentTraceEvent => {
   const status = mapRunStatus(event.status)
   const kind = sanitizeSummary(event.kind, 80) || 'unknown_event'
+  const correction =
+    kind === 'correction_started' ? readCorrection(event.correction, event.step_index) : null
   const stopReason = normalizeStopReason(event.stop_reason)
   return {
     id: [kind, event.step_index ?? 'run', status ?? '', stopReason ?? ''].join(':'),
     kind,
+    ...(correction ? { correction } : {}),
     stepIndex: event.step_index,
     occurredAt: safeTimestamp(event.occurred_at),
     status,
@@ -359,13 +367,16 @@ const adaptStep = (
   step: AgentStepApiSummary,
   runStatus: AgentRunStatus,
   events: AgentTraceEvent[],
+  stopReason: string,
 ): AgentTraceStep => {
   const hasRealToolCalls = Array.isArray(step.tool_calls) && step.tool_calls.length > 0
-  const paused =
-    runStatus === 'waiting_approval' &&
+  const plannedOnly =
+    (runStatus === 'waiting_approval' ||
+      (!hasRealToolCalls &&
+        (stopReason === 'repeated_tool_call' || stopReason === 'token_budget_exceeded'))) &&
     step.tool_succeeded === null &&
     step.decision_kind === 'tool_call'
-  const toolCalls = paused
+  const toolCalls = plannedOnly
     ? []
     : hasRealToolCalls
       ? step.tool_calls!.map((call, toolIndex) =>
@@ -374,7 +385,7 @@ const adaptStep = (
       : step.tool_names.map((name, toolIndex) =>
           adaptLegacyToolCall(name, step.index, toolIndex, runStatus, step.tool_succeeded),
         )
-  const safeToolNames = paused
+  const safeToolNames = plannedOnly
     ? step.tool_names.map((name) => sanitizeSummary(name, 80))
     : toolCalls.map((tool) => tool.name)
   return {
@@ -408,7 +419,7 @@ export function adaptAgentRunResponse(response: AgentRunApiResponse): AgentRun {
       (left, right) =>
         left.step.index - right.step.index || left.originalIndex - right.originalIndex,
     )
-    .map(({ step }) => adaptStep(step, status, events))
+    .map(({ step }) => adaptStep(step, status, events, response.stop_reason))
 
   return {
     runId: response.run_id || null,

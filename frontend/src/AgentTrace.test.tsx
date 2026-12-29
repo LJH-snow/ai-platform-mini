@@ -238,6 +238,58 @@ const renderConsole = (ui: Parameters<typeof render>[0]) => {
 }
 
 describe('Agent Trace integration', () => {
+  it('only opts Agent runs into correction and shows safe progress before the next decision', async () => {
+    const controlled = createControlledAgentStreamClient()
+    const user = userEvent.setup()
+    renderConsole(<App chatClient={idleChatClient} agentClient={controlled.client} />)
+    expect(screen.queryByRole('combobox', { name: '自动纠错' })).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: 'Agent Run 模式' }))
+    const policy = screen.getByRole('combobox', { name: '自动纠错' })
+    expect(policy).toHaveValue('0')
+    await user.selectOptions(policy, '2')
+    await user.type(screen.getByLabelText('输入消息'), '请计算')
+    await user.click(screen.getByRole('button', { name: '运行 Agent' }))
+    const request = controlled.getRequest()
+    expect(request.input.maxCorrections).toBe(2)
+    expect(policy).toBeDisabled()
+    request.emit({ event: 'run_started', run_id: 'r', sequence: 0 })
+    request.emit({
+      event: 'correction_started',
+      run_id: 'r',
+      sequence: 1,
+      step_index: 2,
+      correction: { attempt: 1, limit: 2, reason: 'invalid_calculation' },
+    })
+    expect(await screen.findByText('自动纠错 1/2')).toBeVisible()
+    expect(screen.getByRole('status')).toHaveTextContent('计算表达式无效')
+    request.emit({
+      event: 'run_stopped',
+      run_id: 'r',
+      sequence: 2,
+      stop_reason: 'repeated_tool_call',
+      status: 'stopped',
+    })
+    await waitFor(() => expect(policy).toBeEnabled())
+    expect(screen.getByText(/相同的工具和参数/)).toBeVisible()
+    expect(screen.getByText('工具调用：实际 0 次，复用 0 次')).toBeVisible()
+  })
+
+  it('preserves the original correction policy when manually retrying a failed run', async () => {
+    const controlled = createControlledAgentClient()
+    const user = userEvent.setup()
+    renderConsole(<App chatClient={idleChatClient} agentClient={controlled.client} />)
+    await user.click(screen.getByRole('button', { name: 'Agent Run 模式' }))
+    const policy = screen.getByRole('combobox', { name: '自动纠错' })
+    await user.selectOptions(policy, '1')
+    await user.type(screen.getByLabelText('输入消息'), '请计算')
+    await user.click(screen.getByRole('button', { name: '运行 Agent' }))
+    controlled.getRequest().reject(new AgentNetworkError())
+    await waitFor(() => expect(policy).toBeEnabled())
+    await user.selectOptions(policy, '3')
+    await user.click(screen.getAllByRole('button', { name: /重试|重新运行/ })[0]!)
+    expect(controlled.getRequest(1).input.maxCorrections).toBe(1)
+  })
+
   it('renders cumulative answer_delta output without announcing each delta', async () => {
     const controlled = createControlledAgentStreamClient()
     const user = userEvent.setup()

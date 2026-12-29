@@ -30,6 +30,13 @@ import {
 } from './agent/reducer.ts'
 import { AgentStreamFormatError } from './agent/stream.ts'
 import { normalizeStopReason } from './agent/adapter.ts'
+import {
+  MAX_AGENT_CORRECTIONS,
+  calculationPreview,
+  correctionReasons,
+  correctionStopMessage,
+} from './agent/correction.ts'
+import { CorrectionNotice } from './agent/CorrectionNotice.tsx'
 import { compactAgentTraceEvents } from './agent/trace.ts'
 import { isKnownTool, localizeToolName } from './agent/tool-name.ts'
 import { AdminDashboard, USER_KEY_STORAGE } from './admin/AdminDashboard.tsx'
@@ -219,7 +226,10 @@ const decisionLabels: Record<AgentTraceStep['decisionKind'], string> = {
 const eventLabels: Record<string, string> = {
   run_started: '运行开始',
   model_decision: '模型决策',
+  step_started: '步骤开始',
+  correction_started: '开始自动纠错',
   step_planned: '步骤计划',
+  step_completed: '步骤结束',
   tool_started: '工具开始',
   tool_completed: '工具完成',
   tool_failed: '工具失败',
@@ -248,8 +258,17 @@ const fallbackAnswerForRun = (run: AgentRun): string => {
   if (run.status === 'cancelled') return 'Agent 运行已取消，未返回最终回答。'
   if (run.status === 'timed_out') return 'Agent 运行超时，未返回最终回答。'
   if (run.status === 'stopped') {
+    const correctionStop = correctionStopMessage(run.stopReason)
+    if (correctionStop) return correctionStop
     if (run.stopReason === 'token_budget_exceeded') {
-      return 'Agent 达到 token 预算，已完成检索但未生成最终回答。'
+      const searched = run.steps.some((step) =>
+        step.toolCalls.some(
+          (tool) => tool.name === 'knowledge_search' && tool.status === 'succeeded',
+        ),
+      )
+      return searched
+        ? 'Agent 达到 token 预算，已完成检索但未生成最终回答。'
+        : 'Token 预算已用尽或用量不完整，Agent 已停止运行。'
     }
     const reason = run.stopReason ? `停止原因：${run.stopReason}。` : ''
     return `Agent 运行已停止。${reason}已完成 ${run.steps.length} 个步骤，但未返回最终回答。`
@@ -493,7 +512,11 @@ function ToolCallCard({ tool }: { tool: AgentToolCall }): JSX.Element {
         <p>输出摘要：{tool.outputSummary ?? '后端未提供'}</p>
         <p>结果字符数：{formatMetric(tool.resultChars)}</p>
         {tool.errorCode ? <p>错误码：{tool.errorCode}</p> : null}
-        {tool.errorMessage ? <p className="safeError">{tool.errorMessage}</p> : null}
+        {tool.errorCode === 'invalid_calculation' ? (
+          <p className="safeError">请检查运算符、括号和除数。</p>
+        ) : tool.errorMessage ? (
+          <p className="safeError">{tool.errorMessage}</p>
+        ) : null}
         <RagSection tool={tool} />
       </div>
     </div>
@@ -503,6 +526,7 @@ function ToolCallCard({ tool }: { tool: AgentToolCall }): JSX.Element {
 function TraceStepCard({ step }: { step: AgentTraceStep }): JSX.Element {
   const [expanded, setExpanded] = useState(false)
   const contentId = `${step.id}-content`
+  const correction = step.events.find((event) => event.correction)?.correction
 
   return (
     <li className={`traceStep step-${step.status}`}>
@@ -518,13 +542,20 @@ function TraceStepCard({ step }: { step: AgentTraceStep }): JSX.Element {
           <strong>步骤 {step.index}</strong>
           <span>{decisionLabels[step.decisionKind]}</span>
         </span>
-        <span className={`traceBadge badge-${step.status}`}>{runStatusLabels[step.status]}</span>
+        <span className={`traceBadge badge-${step.status}`}>
+          {step.status === 'failed' ? '步骤失败' : runStatusLabels[step.status]}
+        </span>
       </button>
+      <CorrectionNotice correction={correction} />
       {step.toolCalls.length > 0 ? (
         <ul className="toolPreviewList" aria-label={`步骤 ${step.index} 工具摘要`}>
           {step.toolCalls.map((tool) => (
             <li key={tool.id}>
               <strong>{localizeToolName(tool.name)}</strong>
+              {tool.name === 'calculator' &&
+                (tool.errorCode === 'invalid_calculation' ||
+                  correction?.reason === 'invalid_calculation') &&
+                calculationPreview(tool.inputSummary)}
               {!isKnownTool(tool.name) ? <em>未知工具</em> : null}
               {tool.cached ? <em>复用结果</em> : null}
               <span>{toolStatusLabels[tool.status]}</span>
@@ -777,6 +808,7 @@ function WorkspaceApp({
   const resolvedAgentClient = agentClient ?? defaultAgentClient
   const [mode, setMode] = useState<ConsoleMode>('chat')
   const [ragPreset, setRagPreset] = useState(false)
+  const [maxCorrections, setMaxCorrections] = useState(0)
   const [messages, setMessages] = useState<ChatMessage[]>([])
   const [draft, setDraft] = useState('')
   const [sessionCount, setSessionCount] = useState(0)
@@ -1127,9 +1159,10 @@ function WorkspaceApp({
           {
             onEvent: (event) => {
               if (activeRequest.current !== request || request.stopped) return
-              if (event.thread_id) storeThreadId(event.thread_id)
               const next = reduceAgentStream(agentStreamState.current, event)
               if (next === agentStreamState.current) return
+              if (event.thread_id && event.thread_id !== agentStreamState.current.run?.threadId)
+                storeThreadId(event.thread_id)
               agentStreamState.current = next
               if (next.run) {
                 setAgentRun(next.run)
@@ -1138,6 +1171,11 @@ function WorkspaceApp({
               }
               if (event.event === 'run_started') setRequestStatus('waiting')
               if (event.event === 'step_started') setRequestStatus('running')
+              if (event.event === 'correction_started' && event.correction) {
+                const { reason, attempt, limit } = event.correction
+                setRequestStatus('running')
+                setAnnouncement(`${correctionReasons[reason]}，正在自动纠错 ${attempt}/${limit}。`)
+              }
               if (event.event === 'tool_started') setRequestStatus('tool_running')
               if (event.event === 'rag_started') setRequestStatus('rag_loading')
               if (event.event === 'tool_completed') setRequestStatus('tool_completed')
@@ -1184,7 +1222,7 @@ function WorkspaceApp({
                 ? 'Agent Run 已被后端取消。'
                 : run.status === 'stopped'
                   ? run.stopReason === 'token_budget_exceeded'
-                    ? 'Agent 达到 token 预算，已完成检索但未生成最终回答。'
+                    ? fallbackAnswerForRun(run)
                     : 'Agent Run 已停止。'
                   : 'Agent Run 失败，可重试。'
       const ragAnnouncement = getRagAnnouncement(run)
@@ -1257,6 +1295,7 @@ function WorkspaceApp({
             content: messageContent,
           })),
           threadId,
+          ...(maxCorrections > 0 ? { maxCorrections } : {}),
           ...(ragPreset ? { preset: 'rag' as const } : {}),
         },
         assistantMessage,
@@ -1849,13 +1888,36 @@ function WorkspaceApp({
               {ragPreset && mode === 'agent' ? (
                 <span className="modeBadge modeBadgeRag">RAG Agent preset</span>
               ) : null}
+              {mode === 'agent' && (
+                <label className="correctionPolicy">
+                  自动纠错
+                  <select
+                    aria-describedby="agentPolicyHint"
+                    value={maxCorrections}
+                    disabled={isActive || paused}
+                    onChange={(event) => setMaxCorrections(Number(event.currentTarget.value))}
+                  >
+                    <option value={0}>关闭</option>
+                    {Array.from({ length: MAX_AGENT_CORRECTIONS }, (_, i) => (
+                      <option key={i} value={i + 1}>
+                        最多 {i + 1} 次
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
             </div>
-            <p className="modeHint">
-              {mode === 'chat'
-                ? '普通对话，不执行工具调用，不会产生 Agent Tool Trace 或 RAG 来源。'
-                : ragPreset
-                  ? '知识库问答：先调用 knowledge_search 检索知识库，再基于检索结果回答；实时展示 Trace / Tool Call / RAG。'
-                  : '实时 Agent SSE：展示步骤、Tool Call、RAG 状态和来源；终态、超时、取消、预算超限均使用真实后端状态。'}
+            <p className="modeHint" id="agentPolicyHint">
+              {mode === 'chat' ? (
+                '普通对话，不执行工具调用，不会产生 Agent Tool Trace 或 RAG 来源。'
+              ) : (
+                <>
+                  {ragPreset ? '知识库问答会先检索资料，再根据来源回答。' : null}
+                  {maxCorrections > 0
+                    ? '纠错占用本次运行的步数和 Token，超时与审批规则不变。'
+                    : '开启后，Agent 可在决策格式、工具输入或检索出错时重新规划。'}
+                </>
+              )}
             </p>
 
             <div className="srOnlyStatus" role="status" aria-live="polite" aria-atomic="true">
@@ -2031,11 +2093,13 @@ function WorkspaceApp({
                       </span>
                     ) : null}
                   </span>
-                  <span>
-                    {paused
-                      ? '暂停原因：需要人工审批'
-                      : '停止原因：' + (agentRun.stopReason ?? '后端未提供')}
-                  </span>
+                  {agentRun.status !== 'completed' && (
+                    <span>
+                      {paused
+                        ? '暂停原因：需要人工审批'
+                        : '停止原因：' + (agentRun.stopReason ?? '后端未提供')}
+                    </span>
+                  )}
                   {!agentRun.summaryOnly && (
                     <span>
                       工具调用：实际 {getToolCallMetrics(agentRun).actual} 次，复用{' '}
