@@ -367,6 +367,51 @@ describe('RunList', () => {
 })
 
 describe('RunDetail', () => {
+  it.each([
+    [[], '未收到新决策'],
+    [['model_decision'], '已收到决策，步骤未完成'],
+    [['model_decision', 'tool_started'], '工具已开始执行，结果未确认'],
+  ] as const)(
+    'distinguishes an interrupted replan from a started tool %j',
+    async (kinds, label) => {
+      const getRun = vi.fn(async () => ({
+        run_id: 'r',
+        model: 'mock',
+        status: 'timed_out',
+        stop_reason: 'deadline_exceeded',
+        started_at: null,
+        completed_at: null,
+        duration_ms: 21,
+        total_tokens: null,
+        tool_count: 1,
+        rag_reference_count: 0,
+        response: {
+          steps: [
+            {
+              index: 1,
+              decision_kind: 'tool_call',
+              tool_names: ['knowledge_search'],
+              tool_succeeded: true,
+            },
+          ],
+          events: [
+            {
+              kind: 'correction_started',
+              step_index: 2,
+              correction: { reason: 'no_relevant_context', attempt: 1, limit: 1 },
+            },
+            ...kinds.map((kind) => ({ kind, step_index: 2 })),
+          ],
+        },
+      }))
+      render(<RunDetail client={createConfigClient({ getRun })} runId="r" onBack={vi.fn()} />)
+      expect(await screen.findByText(label)).toBeVisible()
+      expect(screen.queryByText(/尚未执行/)).not.toBeInTheDocument()
+      expect(screen.getByText(/knowledge_search.*调用成功/)).toBeVisible()
+      expect(screen.getByText('自动纠错 1/1')).toBeVisible()
+    },
+  )
+
   it('only shows valid correction metadata and explains a controlled stop in replay', async () => {
     const event = {
       kind: 'correction_started',

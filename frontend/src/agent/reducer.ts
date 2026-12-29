@@ -305,6 +305,10 @@ export function reduceAgentStream(
       ),
       stopReason: normalizeStopReason(event.stop_reason ?? null),
     }
+    if (run.status === 'stopped' && run.stopReason === 'token_budget_exceeded') {
+      // A previously delivered delta isn't a final answer when generation exceeded budget.
+      run = { ...run, answer: null }
+    }
     // An interrupted decision can leave only a partial, previously reported total.
     if (event.cumulative_token_usage == null && run.usage.totalTokens !== null) {
       run = { ...run, usage: { ...emptyUsage, estimated: true } }
@@ -320,12 +324,7 @@ export function reduceAgentStream(
         })
       run = { ...run, approvalId: event.approval_id, completedAt: null, durationMs: null }
     } else if (last?.status === 'running') {
-      run = upsertStep(run, {
-        ...last,
-        status: run.status,
-        completedAt,
-        durationMs: durationMs(last.startedAt, completedAt),
-      })
+      run = upsertStep(run, { ...last, status: run.status })
     }
     if (
       event.event === 'run_completed' &&

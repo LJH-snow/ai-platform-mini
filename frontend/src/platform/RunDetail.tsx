@@ -1,6 +1,7 @@
 import { useEffect, useState, type JSX } from 'react'
 
 import { isApprovalId } from '../agent/api-types.ts'
+import { isPlannedOnly } from '../agent/adapter.ts'
 import { readCorrection, correctionStopMessage, type AgentCorrection } from '../agent/correction.ts'
 import { CorrectionNotice } from '../agent/CorrectionNotice.tsx'
 import { ConfigApiError, type ConfigClient, type RunRecordDetail } from './config-client.ts'
@@ -35,6 +36,7 @@ type StepTool = {
 type Step = {
   index: number
   decision_kind: string
+  tool_succeeded: boolean | null
   tool_names: string[]
   summary: string | null
   started_at: string | null
@@ -52,6 +54,7 @@ const asStepList = (value: unknown): Step[] => {
       {
         index: typeof step.index === 'number' ? step.index : 0,
         decision_kind: typeof step.decision_kind === 'string' ? step.decision_kind : 'invalid',
+        tool_succeeded: typeof step.tool_succeeded === 'boolean' ? step.tool_succeeded : null,
         tool_names: Array.isArray(step.tool_names)
           ? step.tool_names.filter((name): name is string => typeof name === 'string')
           : [],
@@ -99,6 +102,30 @@ function replayCorrections(value: unknown): Map<number, AgentCorrection> {
     if (correction) result.set(index, correction)
   }
   return result
+}
+
+function interruptedStepLabel(events: unknown, index: number): string {
+  const kinds = new Set<string>()
+  if (Array.isArray(events)) {
+    for (const event of events as unknown[]) {
+      if (!event || typeof event !== 'object') continue
+      const { step_index, kind } = event as Record<string, unknown>
+      if (step_index === index && typeof kind === 'string') kinds.add(kind)
+    }
+  }
+  if (kinds.has('tool_failed')) return '工具调用失败'
+  if (kinds.has('tool_completed')) return '工具已返回结果，步骤未完成'
+  if (kinds.has('tool_started')) return '工具已开始执行，结果未确认'
+  if (kinds.has('model_decision')) return '已收到决策，步骤未完成'
+  return '未收到新决策'
+}
+
+function toolSummary(step: Step, status: string, reason: string): string {
+  const names = step.tool_names.join('、')
+  if (isPlannedOnly(step, status, reason)) return `计划调用 ${names}，尚未执行。`
+  if (step.tool_succeeded === true) return `${names} 调用成功`
+  if (step.tool_succeeded === false) return `${names} 调用失败`
+  return `${names} 的执行结果未提供`
 }
 
 const decisionLabel = (kind: string): string => {
@@ -203,20 +230,20 @@ export function RunDetail({ client, runId, onBack, onOpenApproval }: RunDetailPr
             </button>
           )}
           <h3>步骤时间线</h3>
-          {steps.length === 0 && <p>该 Run 没有可展示的步骤。</p>}
+          {steps.length === 0 && corrections.size === 0 && <p>该 Run 没有可展示的步骤。</p>}
           <ol className="runTimeline" aria-label="步骤时间线">
             {steps.map((step) => (
               <li key={step.index} className="timelineStep">
                 <div className="stepHeader">
                   <strong>Step {step.index}</strong>
-                  <span>{decisionLabel(step.decision_kind)}</span>
+                  <span title={step.summary ?? undefined}>{decisionLabel(step.decision_kind)}</span>
                   {step.duration_ms !== null && <small>{Math.round(step.duration_ms)} ms</small>}
                 </div>
                 <CorrectionNotice correction={corrections.get(step.index)} />
                 {step.decision_kind === 'tool_call' &&
                   !step.tool_calls?.length &&
                   step.tool_names.length > 0 && (
-                    <p>计划调用 {step.tool_names.join('、')}，尚未执行。</p>
+                    <p>{toolSummary(step, run.status, run.stop_reason)}</p>
                   )}
                 {step.tool_calls !== null && step.tool_calls.length > 0 && (
                   <ul className="toolCallList">
@@ -251,13 +278,13 @@ export function RunDetail({ client, runId, onBack, onOpenApproval }: RunDetailPr
                 )}
               </li>
             ))}
-            {/* A cancelled decision may have emitted its start event but no decision. */}
+            {/* An interrupted step may have emitted events before its summary was saved. */}
             {Array.from(corrections, ([index, correction]) =>
               steps.some((step) => step.index === index) ? null : (
                 <li key={index} className="timelineStep">
                   <div className="stepHeader">
                     <strong>Step {index}</strong>
-                    <span>未收到新决策</span>
+                    <span>{interruptedStepLabel(run.response.events, index)}</span>
                   </div>
                   <CorrectionNotice correction={correction} />
                 </li>

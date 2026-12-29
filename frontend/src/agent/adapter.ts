@@ -363,6 +363,24 @@ const adaptLegacyToolCall = (
   }
 }
 
+export function isPlannedOnly(
+  step: {
+    decision_kind: string
+    tool_succeeded: boolean | null
+    tool_calls?: readonly unknown[] | null
+  },
+  runStatus: string,
+  stopReason: string,
+): boolean {
+  if (step.tool_succeeded !== null || step.decision_kind !== 'tool_call') return false
+  if (runStatus === 'waiting_approval') return true
+  return (
+    runStatus === 'stopped' &&
+    !step.tool_calls?.length &&
+    (stopReason === 'repeated_tool_call' || stopReason === 'token_budget_exceeded')
+  )
+}
+
 const adaptStep = (
   step: AgentStepApiSummary,
   runStatus: AgentRunStatus,
@@ -370,12 +388,7 @@ const adaptStep = (
   stopReason: string,
 ): AgentTraceStep => {
   const hasRealToolCalls = Array.isArray(step.tool_calls) && step.tool_calls.length > 0
-  const plannedOnly =
-    (runStatus === 'waiting_approval' ||
-      (!hasRealToolCalls &&
-        (stopReason === 'repeated_tool_call' || stopReason === 'token_budget_exceeded'))) &&
-    step.tool_succeeded === null &&
-    step.decision_kind === 'tool_call'
+  const plannedOnly = isPlannedOnly(step, runStatus, stopReason)
   const toolCalls = plannedOnly
     ? []
     : hasRealToolCalls

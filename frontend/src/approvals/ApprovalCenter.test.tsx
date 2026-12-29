@@ -239,6 +239,30 @@ describe('Agent approval', () => {
     expect(screen.queryByRole('button', { name: '批准执行' })).not.toBeInTheDocument()
   })
 
+  it('explains a correction stop after approval without offering another execution', async () => {
+    const calls = serve(({ url }) => {
+      if (url.endsWith('/approve'))
+        return Response.json({
+          ...approved,
+          result: {
+            ...approved.result,
+            status: 'stopped',
+            stop_reason: 'correction_limit_reached',
+            answer: null,
+            total_tokens: 45,
+          },
+        })
+    })
+    renderCenter()
+    await screen.findByRole('button', { name: '批准执行' })
+    click('批准执行')
+    click('确认批准')
+    expect(await screen.findByText(/已达到自动纠错上限/)).toBeVisible()
+    expect(screen.getByText('已停止 · 45 Token')).toBeVisible()
+    expect(screen.queryByRole('button', { name: '批准执行' })).not.toBeInTheDocument()
+    expect(calls.filter((call) => call.method === 'POST')).toHaveLength(1)
+  })
+
   it('treats preview as plain text, never sends it, and opens the next approval', async () => {
     const preview = '<img src=x onerror="alert(1)">'
     const calls = serve(({ url }) => {

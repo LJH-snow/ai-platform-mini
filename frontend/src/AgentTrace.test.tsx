@@ -238,6 +238,46 @@ const renderConsole = (ui: Parameters<typeof render>[0]) => {
 }
 
 describe('Agent Trace integration', () => {
+  it('replaces an over-budget answer fragment with a stop message without announcing the fragment', async () => {
+    const controlled = createControlledAgentStreamClient()
+    const user = userEvent.setup()
+    renderConsole(<App chatClient={idleChatClient} agentClient={controlled.client} />)
+    await user.click(screen.getByRole('button', { name: 'Agent Run 模式' }))
+    await user.selectOptions(screen.getByRole('combobox', { name: '自动纠错' }), '1')
+    await user.type(screen.getByLabelText('输入消息'), 'test')
+    await user.click(screen.getByRole('button', { name: '运行 Agent' }))
+    const request = controlled.getRequest()
+    request.emit({
+      event: 'correction_started',
+      run_id: 'r',
+      sequence: 1,
+      step_index: 2,
+      correction: { attempt: 1, limit: 1, reason: 'invalid_decision' },
+    })
+    request.emit({
+      event: 'answer_delta',
+      run_id: 'r',
+      sequence: 2,
+      step_index: 2,
+      delta: 'UNFINISHED_TEXT',
+    })
+    expect(await screen.findByText('UNFINISHED_TEXT')).toBeVisible()
+    request.emit({
+      event: 'run_stopped',
+      run_id: 'r',
+      sequence: 3,
+      status: 'stopped',
+      stop_reason: 'token_budget_exceeded',
+      cumulative_token_usage: 11,
+    })
+    await waitFor(() =>
+      expect(screen.getByRole('status')).toHaveTextContent('Token 预算已用尽或用量不完整'),
+    )
+    expect(screen.getByRole('status')).not.toHaveTextContent('UNFINISHED_TEXT')
+    expect(screen.queryByText('UNFINISHED_TEXT')).not.toBeInTheDocument()
+    expect(screen.getByText('总 Token：11')).toBeVisible()
+  })
+
   it('only opts Agent runs into correction and shows safe progress before the next decision', async () => {
     const controlled = createControlledAgentStreamClient()
     const user = userEvent.setup()

@@ -137,11 +137,19 @@ it('projects only safe correction fields and clears incomplete totals on interru
     },
     { event: 'step_completed', step_index: 1, run_id: 'r', sequence: 3 },
     fix,
-    { event: 'run_timed_out', run_id: 'r', sequence: 5, stop_reason: 'deadline_exceeded' },
+    {
+      event: 'run_timed_out',
+      run_id: 'r',
+      sequence: 5,
+      stop_reason: 'deadline_exceeded',
+      occurred_at: '2026-12-29T12:00:00Z',
+    },
   ]
   const state = events.reduce(reduceAgentStream, initialAgentStreamState)
   expect(state.run?.steps.map((step) => step.status)).toEqual(['failed', 'timed_out'])
   expect(state.run?.steps[1]?.events[0]?.correction).toEqual(correction)
+  expect(state.run?.steps[1]?.completedAt).toBeNull()
+  expect(state.run?.steps[1]?.durationMs).toBeNull()
   expect(state.run?.usage).toMatchObject({ totalTokens: null, estimated: true })
 })
 

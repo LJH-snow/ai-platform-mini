@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type JSX } from 'react'
 
 import { formatAgentTimestamp } from '../agent/time.ts'
+import { correctionStopMessage } from '../agent/correction.ts'
 import { localizeToolName } from '../agent/tool-name.ts'
 import {
   ApprovalError,
@@ -159,6 +160,8 @@ function DecisionResult({
   openNext: (id: string) => void
 }): JSX.Element {
   const result = detail.result
+  const correctionStop =
+    result?.status === 'stopped' ? correctionStopMessage(result.stop_reason) : null
   const nextId = result?.status === 'waiting_approval' ? result.approval_id : null
   return (
     <>
@@ -186,6 +189,7 @@ function DecisionResult({
             {result.total_tokens === null ? 'Token 用量未报告' : result.total_tokens + ' Token'}
           </p>
           {result.answer && <p className="apAnswer">{result.answer}</p>}
+          {correctionStop && <p className="apNotice">{correctionStop}</p>}
           {nextId && (
             <button type="button" onClick={() => openNext(nextId)}>
               查看下一次审批
