@@ -2,6 +2,7 @@ import { useEffect, useState, type JSX } from 'react'
 import { formatAgentTimestamp } from '../agent/time.ts'
 import {
   PAGE_SIZE,
+  TaskClientError,
   isActive,
   stateLabels,
   taskError,
@@ -23,7 +24,7 @@ const filters = [
   ['prompt_comparison', 'Prompt 对比'],
 ] as const
 
-type QueueState = { rows: TaskSummary[]; more: boolean }
+type QueueState = { rows: TaskSummary[]; more: boolean; missingReceipt: boolean }
 
 function useTaskList(
   client: TaskClient,
@@ -35,6 +36,7 @@ function useTaskList(
   data: QueueState | null
   error: string | null
   refreshing: boolean
+  acknowledge: (item: TaskSummary) => void
 } {
   const [data, setData] = useState<QueueState | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -52,17 +54,25 @@ function useTaskList(
         const items = await client.list(kind, offset, controller.signal)
         if (controller.signal.aborted) return
         const rows = items.slice(0, PAGE_SIZE)
+        let missingReceipt = false
         // A receipt can refer to a task outside the first page.
         if (focusId && !rows.some((row) => row.id === focusId)) {
-          const selected = await client.get(focusId, controller.signal)
+          try {
+            const selected = await client.get(focusId, controller.signal)
+            rows.unshift(selected)
+          } catch (error) {
+            if (!(error instanceof TaskClientError && error.status === 404)) throw error
+            missingReceipt = true
+          }
           if (controller.signal.aborted) return
-          rows.unshift(selected)
         }
         poll = rows.some((row) => isActive(row.status))
-        setData({ rows, more: items.length > PAGE_SIZE })
+        setData({ rows, more: items.length > PAGE_SIZE, missingReceipt })
         setError(null)
       } catch (caught) {
         if (!controller.signal.aborted) {
+          if (caught instanceof TaskClientError && (caught.status === 401 || caught.status === 403))
+            setData(null)
           setError(taskError(caught))
           poll = false
         }
@@ -87,7 +97,20 @@ function useTaskList(
       window.clearTimeout(timer)
     }
   }, [client, kind, offset, focusId, version])
-  return { data, error, refreshing }
+  const acknowledge = (item: TaskSummary): void => {
+    setData(
+      (previous) =>
+        previous && {
+          ...previous,
+          rows: previous.rows.map((row) =>
+            row.id === item.id && (row.status === 'running' || row.status === 'queued')
+              ? item
+              : row,
+          ),
+        },
+    )
+  }
+  return { data, error, refreshing, acknowledge }
 }
 
 function TaskBrowser({
@@ -107,7 +130,13 @@ function TaskBrowser({
   onRefresh: () => void
 }): JSX.Element {
   const { client } = actions
-  const { data, error, refreshing } = useTaskList(client, kind, offset, focusId, version)
+  const { data, error, refreshing, acknowledge } = useTaskList(
+    client,
+    kind,
+    offset,
+    focusId,
+    version,
+  )
   const [selectedId, setSelectedId] = useState(focusId)
   const selected = data?.rows.find((row) => row.id === selectedId) ?? data?.rows[0]
   const active = data?.rows.some((row) => isActive(row.status))
@@ -119,6 +148,11 @@ function TaskBrowser({
         </p>
       )}
       {!data && !error && <p role="status">正在读取任务…</p>}
+      {data?.missingReceipt && (
+        <p role="status" className="taskMuted">
+          原任务已不可用，正在显示当前任务列表。
+        </p>
+      )}
       {data && (
         <div className="taskLayout">
           <section className="taskInbox" aria-label="任务列表">
@@ -193,7 +227,10 @@ function TaskBrowser({
               key={selected.id}
               {...actions}
               task={selected}
-              refresh={onRefresh}
+              refresh={(item) => {
+                if (item) acknowledge(item)
+                onRefresh()
+              }}
               version={version}
             />
           ) : (

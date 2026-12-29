@@ -23,7 +23,7 @@ export type TaskActions = {
 }
 type Props = TaskActions & {
   task: TaskSummary
-  refresh: () => void
+  refresh: (receipt?: TaskSummary) => void
   version: number
 }
 
@@ -164,8 +164,9 @@ export function TaskPanel({
     decision.current = controller
     setSaving(true)
     setActionError(null)
+    let receipt: TaskSummary | undefined
     try {
-      await client.cancel(job.id, controller.signal)
+      receipt = await client.cancel(job.id, controller.signal)
     } catch (error) {
       if (!controller.signal.aborted) setActionError(taskError(error))
     } finally {
@@ -173,7 +174,7 @@ export function TaskPanel({
         decision.current = null
         setSaving(false)
         setConfirm(false)
-        refresh()
+        refresh(receipt)
       }
     }
   }

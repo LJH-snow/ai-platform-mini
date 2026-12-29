@@ -280,3 +280,42 @@ it('keeps approval execution live and labels an abbreviated result as a summary'
   expect(view).toHaveTextContent('回答摘要')
   expect(view).not.toHaveTextContent('最终回答')
 })
+
+it.each([401, 403])('clears cached answers when refreshing returns HTTP %d', async (status) => {
+  const p = props([done])
+  render(<TaskCenter {...p} />)
+  expect(await screen.findByText('<b>done</b>')).toBeVisible()
+  vi.mocked(p.client.list).mockRejectedValueOnce(new TaskClientError(status))
+  fireEvent.click(button('刷新任务'))
+  expect(await screen.findByRole('alert')).toBeVisible()
+  expect(screen.queryByText('<b>done</b>')).not.toBeInTheDocument()
+  expect(screen.queryByRole('article', { name: '任务详情' })).not.toBeInTheDocument()
+})
+
+it('still lists current tasks if a selected receipt expired', async () => {
+  const p = props([done])
+  vi.mocked(p.client.get).mockImplementation(async (requested) => {
+    if (requested === second) throw new TaskClientError(404)
+    return detail
+  })
+  render(<TaskCenter {...p} focusId={second} />)
+  expect(await screen.findByText('<b>done</b>')).toBeVisible()
+  expect(screen.getByText(/原任务已不可用/)).toBeVisible()
+})
+
+it('keeps a cancelled receipt visible when the following refresh fails', async () => {
+  const p = props([pending])
+  vi.mocked(p.client.cancel).mockResolvedValue({
+    ...pending,
+    status: 'cancelled',
+    finished_at: time,
+  })
+  render(<TaskCenter {...p} />)
+  const view = await screen.findByRole('article', { name: '任务详情' })
+  vi.mocked(p.client.list).mockRejectedValueOnce(new TaskClientError(503))
+  fireEvent.click(button('取消任务'))
+  fireEvent.click(button('确认取消'))
+  await screen.findByRole('alert')
+  expect(view).toHaveTextContent('已取消')
+  expect(screen.queryByRole('button', { name: '取消任务' })).not.toBeInTheDocument()
+})
